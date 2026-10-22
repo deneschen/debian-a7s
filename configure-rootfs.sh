@@ -15,6 +15,10 @@ DEB_HASH='$6$cBG6tKuyfJA0U/pV$tc2jRdA34QvFrryN7lt5VVW1GxMI08ZSdn1Tpcr8.EdaDS.5RS
 
 cp -a "$R/usr/share/base-passwd/passwd.master" "$R/etc/passwd"
 cp -a "$R/usr/share/base-passwd/group.master" "$R/etc/group"
+# The base-passwd master keeps locked accounts as "*/!"; pam_unix then reads no
+# shadow entry and rejects every password.  A normal install points all accounts
+# at /etc/shadow instead.
+sed -i 's/^\([^:]*\):[*!]:/\1:x:/' "$R/etc/passwd"
 
 # extra users/groups needed by extracted packages
 cat >>"$R/etc/passwd" <<'EOF'
