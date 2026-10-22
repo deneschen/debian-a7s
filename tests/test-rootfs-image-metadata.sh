@@ -199,6 +199,14 @@ if [[ $root_password != \$* ]]; then
 	exit 1
 fi
 
+# pam_unix reads /etc/shadow only when the passwd field is "x".
+unshadowed=$(debugfs -R 'cat /etc/passwd' "$IMAGE" 2>/dev/null |
+	awk -F: '$2 != "x" { print $1 }')
+if [[ -n $unshadowed ]]; then
+	echo "passwd entries not pointing at /etc/shadow:" $unshadowed >&2
+	exit 1
+fi
+
 etc_group=$(debugfs -R 'cat /etc/group' "$IMAGE" 2>/dev/null)
 for expected_group in 'video:*:44:debian' 'render:x:106:debian' \
 	'audio:*:29:debian' 'adm:*:4:debian'; do
