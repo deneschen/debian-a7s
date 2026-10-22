@@ -1,0 +1,28 @@
+#!/bin/sh
+# Read only: no clock, voltage, pin configuration or MMC commands are changed.
+echo '=== eMMC diagnostic snapshot ==='
+uname -a
+for p in /sys/class/regulator/regulator.*; do
+    [ -r "$p/name" ] || continue
+    name=$(cat "$p/name")
+    case "$name" in
+        *cldo5*|*dc1sw2*)
+            echo "=== $p ($name) ==="
+            for f in microvolts state num_users; do
+                if [ -r "$p/$f" ]; then printf '%s: ' "$f"; cat "$p/$f"; fi
+            done;;
+    esac
+done
+for p in /sys/kernel/debug/mmc[0-9]*/ios /sys/kernel/debug/regulator/regulator_summary; do
+    if [ -r "$p" ]; then echo "=== $p ==="; cat "$p"; fi
+done
+p=/sys/firmware/devicetree/base/soc@3000000/sdmmc@4022000/max-frequency
+if [ -r "$p" ]; then
+    echo '=== live DT max-frequency, big-endian bytes (26MHz = 01 8c ba 80) ==='
+    od -An -tx1 "$p"
+fi
+/usr/local/bin/a7s-read-pio || echo 'PIO read unavailable; preserve this error in the capture.'
+echo '=== MMC kernel log ==='
+dmesg | grep -Ei 'mmc|cldo5|PIO|POW_VAL'
+echo '=== block devices ==='
+ls -l /dev/mmcblk* 2>/dev/null || true

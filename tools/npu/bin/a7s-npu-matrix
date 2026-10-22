@@ -1,0 +1,42 @@
+#!/bin/sh
+# A7S NPU debug matrix: try vipcore module variants (each one resets the NPU
+# core at probe, so one variant can recover from a previous hang).
+sample=/usr/share/a7s-npu/sample.txt
+moddir=/usr/lib/a7s-npu/mod
+
+run_variant() {
+	mod="$1"
+	label="$2"
+	echo
+	echo "########## $label (module: $mod)"
+	modprobe -r vipcore 2>/dev/null || echo "(vipcore was not loaded)"
+	sleep 1
+	if ! insmod "$moddir/$mod"; then
+		echo "!! insmod $mod failed"
+		modprobe vipcore
+		return 1
+	fi
+	sleep 1
+	echo "-- rail / freq:"
+	grep -E "^ *axp8191-dcdc2" /sys/kernel/debug/regulator/regulator_summary
+	echo "cur_freq: $(cat /sys/class/devfreq/3600000.npu/cur_freq)"
+	echo "-- allocations:"
+	dmesg | grep -E "video memory allocator=|reserved video memory" | tail -6
+	VIP_LOG_LEVEL=4 vpm_run -s "$sample" -l 1 >/tmp/a7s-npu-run.log 2>&1
+	echo "ret=$?"
+	tail -3 /tmp/a7s-npu-run.log
+	echo "-- dmesg:"
+	dmesg | tail -6
+}
+
+echo "A7S NPU debug matrix: $(date)"
+
+run_variant vipcore-def.ko "1: vendor config + reset at probe"
+run_variant vipcore-low.ko "2: reset at probe + force low physical (<4GiB)"
+run_variant vipcore-nommu.ko "3: reset at probe + MMU disabled"
+
+echo
+echo "restore default module:"
+modprobe -r vipcore 2>/dev/null
+modprobe vipcore
+echo "A7S NPU debug matrix done - please paste this whole output."

@@ -1,0 +1,391 @@
+#!/usr/bin/env python3
+"""Exercise PVR GLES2 shaders without X11/HDMI; never accept software rendering."""
+
+import argparse
+import ctypes as C
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+
+class Failure(RuntimeError):
+    pass
+
+
+GPU_NAME = re.compile(
+    r"^(?:lib(?:EGL|GLES|GLX|GLdispatch|GL\.|gbm|glapi|pvr|srv_um|usc|"
+    r"glslcompiler|ufwriter|sutu_display|PVR|VK_IMG|vulkan|gallium)|"
+    r"(?:pvr|sunxi-drm|swrast|kms_swrast)_dri\.)"
+)
+SOFTWARE = ("llvmpipe", "softpipe", "swrast", "lavapipe", "software")
+COLORS = ((255, 0, 0, 255), (0, 255, 0, 255),
+          (0, 0, 255, 255), (255, 255, 255, 255))
+WIDTH = HEIGHT = 16
+EGL_NONE = 0x3038
+
+
+def pixels_ok(data, rgba):
+    if not data or len(data) % 4:
+        raise Failure("pixel readback has an invalid length")
+    for i, value in enumerate(data):
+        if abs(value - rgba[i % 4]) > 1:
+            raise Failure("pixel %d channel %d: got %d, expected %d" %
+                          (i // 4, i % 4, value, rgba[i % 4]))
+
+
+def renderer_ok(vendor, renderer):
+    text = (vendor + " " + renderer).lower()
+    if any(word in text for word in SOFTWARE):
+        raise Failure("software renderer is not a GPU PASS: " + renderer)
+    if not any(word in renderer.lower() for word in ("powervr", "bxm")):
+        raise Failure("renderer is not identified as PowerVR/BXM: " + renderer)
+
+
+def gpu_paths_ok(paths, prefix):
+    result = []
+    for text in sorted(set(paths)):
+        if not GPU_NAME.match(Path(text.removesuffix(" (deleted)")).name):
+            continue
+        path = Path(text.removesuffix(" (deleted)")).resolve()
+        if text.endswith(" (deleted)") or not path.is_relative_to(prefix):
+            raise Failure("GPU library escaped private prefix: " + text)
+        result.append(str(path))
+    if not result:
+        raise Failure("no private GPU library mappings found")
+    return sorted(set(result))
+
+
+def mapped_gpu_paths(prefix):
+    paths = []
+    for line in Path("/proc/self/maps").read_text().splitlines():
+        fields = line.split(None, 5)
+        if len(fields) == 6 and fields[5].startswith("/"):
+            paths.append(fields[5])
+    return gpu_paths_ok(paths, prefix)
+
+
+def pvr_node(path):
+    node = Path(path)
+    if node.parent != Path("/dev/dri") or not node.name.startswith("renderD"):
+        return False
+    driver = Path("/sys/class/drm") / node.name / "device/driver"
+    try:
+        return "pvr" in driver.resolve(strict=True).name.lower()
+    except OSError:
+        return False
+
+
+def open_pvr_nodes():
+    nodes = set()
+    for fd in Path("/proc/self/fd").iterdir():
+        try:
+            path = os.readlink(fd)
+        except OSError:
+            continue
+        if pvr_node(path):
+            nodes.add(path)
+    return sorted(nodes)
+
+
+def bind(lib, name, result, *args):
+    func = getattr(lib, name)
+    func.restype, func.argtypes = result, args
+    return func
+
+
+def load_private(prefix):
+    # Leaf-first absolute loads register the exact SONAME before dependent loads.
+    names = ("libglapi.so.0", "libgbm.so.1", "libsrv_um.so", "libusc.so",
+             "libglslcompiler.so", "libpvr_dri_support.so",
+             "libGLESv2_PVR_MESA.so", "libEGL.so.1", "libGLESv2.so.2")
+    handles = {}
+    for name in names:
+        path = (prefix / "lib" / name).resolve(strict=True)
+        if not path.is_relative_to(prefix):
+            raise Failure("private library symlink escaped prefix: " + name)
+        if name.endswith(".so") and path.name != name + ".24.2.6603887":
+            raise Failure("vendor library is not DDK 24.2.6603887: " + str(path))
+        # Vendor GLES also exports gl*; keep it local to preserve Mesa dispatch.
+        scope = os.RTLD_LOCAL if name == "libGLESv2_PVR_MESA.so" else os.RTLD_GLOBAL
+        handles[name] = C.CDLL(str(path), mode=os.RTLD_NOW | scope)
+    mapped_gpu_paths(prefix)
+    return handles
+
+
+def fresh_environment(prefix):
+    expected = str(prefix / "lib")
+    settings = dict(LD_LIBRARY_PATH=expected,
+                    LIBGL_DRIVERS_PATH=str(prefix / "dri"),
+                    MESA_LOADER_DRIVER_OVERRIDE="pvr", EGL_PLATFORM="surfaceless",
+                    EGL_LOG_LEVEL="debug", A7S_GPU_TEST_READY=expected)
+    forbidden = ("LD_PRELOAD", "LD_AUDIT", "LIBGL_ALWAYS_SOFTWARE",
+                 "LIBGL_ALWAYS_INDIRECT", "GALLIUM_DRIVER", "DISPLAY",
+                 "WAYLAND_DISPLAY", "DRI_PRIME", "MESA_EXTENSION_OVERRIDE")
+    if all(os.environ.get(key) == value for key, value in settings.items()) and not any(
+            key in os.environ for key in forbidden):
+        return
+    env = dict(os.environ)
+    for key in forbidden:
+        env.pop(key, None)
+    env.update(settings)
+    # The ELF loader caches LD_LIBRARY_PATH at process startup, not at setenv().
+    os.execve(sys.executable, [sys.executable, str(Path(__file__).resolve()),
+                             *sys.argv[1:]], env)
+
+
+class EGL:
+    def __init__(self, lib):
+        self.display = self.surface = self.context = None
+        self.node = None
+        self.get_error = bind(lib, "eglGetError", C.c_uint)
+        self.get_proc = bind(lib, "eglGetProcAddress", C.c_void_p, C.c_char_p)
+        self.query = bind(lib, "eglQueryString", C.c_char_p, C.c_void_p, C.c_int)
+        self.initialize = bind(lib, "eglInitialize", C.c_uint, C.c_void_p,
+                               C.POINTER(C.c_int), C.POINTER(C.c_int))
+        self.choose = bind(lib, "eglChooseConfig", C.c_uint, C.c_void_p,
+                           C.POINTER(C.c_int), C.POINTER(C.c_void_p), C.c_int,
+                           C.POINTER(C.c_int))
+        self.create_surface = bind(lib, "eglCreatePbufferSurface", C.c_void_p,
+                                   C.c_void_p, C.c_void_p, C.POINTER(C.c_int))
+        self.create_context = bind(lib, "eglCreateContext", C.c_void_p,
+                                   C.c_void_p, C.c_void_p, C.c_void_p,
+                                   C.POINTER(C.c_int))
+        self.bind_api = bind(lib, "eglBindAPI", C.c_uint, C.c_uint)
+        self.make_current = bind(lib, "eglMakeCurrent", C.c_uint, C.c_void_p,
+                                 C.c_void_p, C.c_void_p, C.c_void_p)
+        self.destroy_surface = bind(lib, "eglDestroySurface", C.c_uint,
+                                    C.c_void_p, C.c_void_p)
+        self.destroy_context = bind(lib, "eglDestroyContext", C.c_uint,
+                                    C.c_void_p, C.c_void_p)
+        self.terminate = bind(lib, "eglTerminate", C.c_uint, C.c_void_p)
+
+    def check(self, value, what):
+        if not value:
+            raise Failure("%s failed: EGL error 0x%04x" % (what, self.get_error()))
+        return value
+
+    def proc(self, name, result, *args):
+        address = self.get_proc(name.encode())
+        return C.CFUNCTYPE(result, *args)(address) if address else None
+
+    def start(self):
+        extensions = (self.query(None, 0x3055) or b"").decode().split()
+        platform = self.proc("eglGetPlatformDisplayEXT", C.c_void_p,
+                             C.c_uint, C.c_void_p, C.POINTER(C.c_int))
+        if platform is None:
+            raise Failure("eglGetPlatformDisplayEXT unavailable")
+        attrs = (C.c_int * 1)(EGL_NONE)
+        if all(ext in extensions for ext in ("EGL_EXT_device_enumeration",
+                                              "EGL_EXT_device_query",
+                                              "EGL_EXT_platform_device")):
+            query_devices = self.proc("eglQueryDevicesEXT", C.c_uint, C.c_int,
+                                      C.POINTER(C.c_void_p), C.POINTER(C.c_int))
+            device_string = self.proc("eglQueryDeviceStringEXT", C.c_char_p,
+                                      C.c_void_p, C.c_int)
+            if query_devices is None or device_string is None:
+                raise Failure("advertised EGL device extension has no entrypoint")
+            devices, count = (C.c_void_p * 64)(), C.c_int()
+            self.check(query_devices(64, devices, C.byref(count)), "query devices")
+            for device in devices[:min(count.value, 64)]:
+                device_exts = (device_string(device, 0x3055) or b"").decode().split()
+                if "EGL_EXT_device_drm_render_node" not in device_exts:
+                    continue
+                raw = device_string(device, 0x3377)
+                node = raw.decode() if raw else ""
+                if pvr_node(node):
+                    self.node = node
+                    self.display = platform(0x313F, device, attrs)
+                    print("EGL platform=device DRM=" + node, flush=True)
+                    break
+            if self.node is None:
+                raise Failure("EGL enumeration found no PVR-bound render node")
+        else:
+            if "EGL_MESA_platform_surfaceless" not in extensions:
+                raise Failure("no usable device or surfaceless EGL platform")
+            self.display = platform(0x31DD, None, attrs)
+            print("EGL platform=surfaceless; PVR binding checked after context", flush=True)
+        self.check(self.display, "get platform display")
+        major, minor = C.c_int(), C.c_int()
+        self.check(self.initialize(self.display, C.byref(major), C.byref(minor)),
+                   "initialize")
+        print("EGL version=%d.%d vendor=%s" %
+              (major.value, minor.value,
+               (self.query(self.display, 0x3053) or b"").decode()), flush=True)
+        self.check(self.bind_api(0x30A0), "bind GLES API")
+        config_attrs = (C.c_int * 15)(0x3033, 1, 0x3040, 4,
+                                     0x3024, 8, 0x3023, 8, 0x3022, 8,
+                                     0x3021, 8, 0x3025, 0, EGL_NONE)
+        config, count = C.c_void_p(), C.c_int()
+        self.check(self.choose(self.display, config_attrs, C.byref(config), 1,
+                               C.byref(count)), "choose RGBA8 pbuffer config")
+        if count.value != 1:
+            raise Failure("no RGBA8 GLES2 pbuffer config")
+        pbuffer_attrs = (C.c_int * 5)(0x3057, WIDTH, 0x3056, HEIGHT, EGL_NONE)
+        self.surface = self.check(self.create_surface(self.display, config,
+                                                      pbuffer_attrs), "create pbuffer")
+        context_attrs = (C.c_int * 3)(0x3098, 2, EGL_NONE)
+        self.context = self.check(self.create_context(self.display, config, None,
+                                                      context_attrs), "create GLES2 context")
+        self.check(self.make_current(self.display, self.surface, self.surface,
+                                     self.context), "make current")
+
+    def close(self):
+        if self.display:
+            self.make_current(self.display, None, None, None)
+            if self.context:
+                self.destroy_context(self.display, self.context)
+            if self.surface:
+                self.destroy_surface(self.display, self.surface)
+            self.terminate(self.display)
+
+
+def render(gl, seconds, prefix, selected_node):
+    uint, integer, ptr = C.c_uint, C.c_int, C.c_void_p
+    get_string = bind(gl, "glGetString", C.c_char_p, uint)
+    vendor, renderer, version = [(get_string(key) or b"").decode()
+                                 for key in (0x1F00, 0x1F01, 0x1F02)]
+    print("GL vendor=%s\nGL renderer=%s\nGL version=%s" %
+          (vendor, renderer, version), flush=True)
+    renderer_ok(vendor, renderer)
+    nodes = open_pvr_nodes()
+    if not nodes:
+        raise Failure("context has no open PVR-bound DRM render node")
+    if selected_node is not None and selected_node not in nodes:
+        raise Failure("context did not open the selected PVR render node")
+    print("DRM open=" + ",".join(nodes), flush=True)
+    get_error = bind(gl, "glGetError", uint)
+    create_shader = bind(gl, "glCreateShader", uint, uint)
+    source = bind(gl, "glShaderSource", None, uint, integer,
+                  C.POINTER(C.c_char_p), C.POINTER(integer))
+    compile_shader = bind(gl, "glCompileShader", None, uint)
+    shader_status = bind(gl, "glGetShaderiv", None, uint, uint, C.POINTER(integer))
+    shader_log = bind(gl, "glGetShaderInfoLog", None, uint, integer,
+                      C.POINTER(integer), ptr)
+    shaders = []
+    for kind, text in ((0x8B31, b"attribute vec2 pos; void main(){gl_Position=vec4(pos,0.,1.);}"),
+                       (0x8B30, b"precision mediump float; uniform vec4 color; void main(){gl_FragColor=color;}")):
+        shader = create_shader(kind)
+        shaders.append(shader)
+        strings, status = (C.c_char_p * 1)(text), integer()
+        source(shader, 1, strings, None)
+        compile_shader(shader)
+        shader_status(shader, 0x8B81, C.byref(status))
+        if not status.value:
+            log = C.create_string_buffer(2048)
+            shader_log(shader, len(log), None, log)
+            raise Failure("shader compile: " + log.value.decode(errors="replace"))
+    program = bind(gl, "glCreateProgram", uint)()
+    for shader in shaders:
+        bind(gl, "glAttachShader", None, uint, uint)(program, shader)
+    bind(gl, "glBindAttribLocation", None, uint, uint, C.c_char_p)(program, 0, b"pos")
+    bind(gl, "glLinkProgram", None, uint)(program)
+    status = integer()
+    bind(gl, "glGetProgramiv", None, uint, uint, C.POINTER(integer))(
+        program, 0x8B82, C.byref(status))
+    if not status.value:
+        log = C.create_string_buffer(2048)
+        bind(gl, "glGetProgramInfoLog", None, uint, integer, C.POINTER(integer), ptr)(
+            program, len(log), None, log)
+        raise Failure("program link: " + log.value.decode(errors="replace"))
+    bind(gl, "glUseProgram", None, uint)(program)
+    uniform = bind(gl, "glGetUniformLocation", integer, uint, C.c_char_p)(program, b"color")
+    if uniform < 0:
+        raise Failure("shader color uniform missing")
+    vertices = (C.c_float * 6)(-1, -1, 3, -1, -1, 3)
+    bind(gl, "glVertexAttribPointer", None, uint, integer, uint, C.c_ubyte, integer, ptr)(
+        0, 2, 0x1406, 0, 0, C.cast(vertices, ptr))
+    bind(gl, "glEnableVertexAttribArray", None, uint)(0)
+    bind(gl, "glViewport", None, integer, integer, integer, integer)(0, 0, WIDTH, HEIGHT)
+    bind(gl, "glDisable", None, uint)(0x0BD0)  # Dithering can alter exact RGBA8 readback.
+    uniform_color = bind(gl, "glUniform4f", None, integer, *([C.c_float] * 4))
+    draw = bind(gl, "glDrawArrays", None, uint, integer, integer)
+    finish = bind(gl, "glFinish", None)
+    read = bind(gl, "glReadPixels", None, integer, integer, integer, integer, uint, uint, ptr)
+    data = (C.c_ubyte * (WIDTH * HEIGHT * 4))()
+    paths = mapped_gpu_paths(prefix)
+    if str((prefix / "dri/pvr_dri.so").resolve()) not in paths:
+        raise Failure("context did not map the private pvr_dri.so")
+    for path in paths:
+        print("GPU map=" + path, flush=True)
+    start = time.monotonic()
+    frame, last_report = 0, start
+    while frame < len(COLORS) or time.monotonic() - start < seconds:
+        rgba = COLORS[frame % len(COLORS)]
+        uniform_color(uniform, *[channel / 255.0 for channel in rgba])
+        draw(4, 0, 3)
+        finish()
+        read(0, 0, WIDTH, HEIGHT, 0x1908, 0x1401, data)
+        error = get_error()
+        if error:
+            raise Failure("GLES error 0x%04x at frame %d" % (error, frame))
+        pixels_ok(data, rgba)
+        frame += 1
+        now = time.monotonic()
+        if now - last_report >= 5:
+            print("progress frames=%d elapsed=%.1fs pixels=PASS" % (frame, now - start), flush=True)
+            last_report = now
+    mapped_gpu_paths(prefix)
+    bind(gl, "glDeleteProgram", None, uint)(program)
+    for shader in shaders:
+        bind(gl, "glDeleteShader", None, uint)(shader)
+    return frame, time.monotonic() - start
+
+
+def self_test():
+    pixels_ok(bytes(COLORS[0]) * 16, COLORS[0])
+    renderer_ok("Imagination Technologies", "PowerVR B-Series BXM-4-64")
+    prefix = Path("/opt/a7s-gpu").resolve()
+    gpu_paths_ok([str(prefix / "lib/libEGL.so.1.0.0"), "/usr/lib/libc.so.6"], prefix)
+    failures = (lambda: pixels_ok(bytes((0, 0, 0, 255)), COLORS[0]),
+                lambda: pixels_ok(b"", COLORS[0]),
+                lambda: renderer_ok("Mesa", "softpipe"),
+                lambda: renderer_ok("Mesa", "llvmpipe"),
+                lambda: renderer_ok("Vendor", "unknown"),
+                lambda: gpu_paths_ok(["/usr/local/lib/libsrv_um.so"], prefix),
+                lambda: gpu_paths_ok([str(prefix / "../lib/libEGL.so.1")], prefix),
+                lambda: gpu_paths_ok([str(prefix / "lib/libEGL.so.1") + " (deleted)"], prefix))
+    for check in failures:
+        try:
+            check()
+        except Failure:
+            continue
+        raise Failure("self-test accepted an invalid pixel, renderer, or library path")
+    print("SELF-TEST PASS: pixels, software rejection, private-library path rejection")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prefix", default="/opt/a7s-gpu", help="private prefix containing lib/ and dri/")
+    parser.add_argument("--seconds", type=float, default=0, help="loop for at least this long; default checks four colors")
+    parser.add_argument("--self-test", action="store_true", help="host-only checks, no GPU libraries required")
+    args = parser.parse_args()
+    if args.self_test:
+        self_test()
+        return
+    if not 0 <= args.seconds <= 86400:
+        raise Failure("--seconds must be finite and between 0 and 86400")
+    prefix = Path(args.prefix).resolve(strict=True)
+    if ":" in str(prefix) or "\n" in str(prefix):
+        raise Failure("invalid private prefix")
+    if not (prefix / "dri/pvr_dri.so").is_file():
+        raise Failure("private pvr_dri.so missing")
+    fresh_environment(prefix)
+    handles = load_private(prefix)
+    egl = EGL(handles["libEGL.so.1"])
+    try:
+        egl.start()
+        frame, elapsed = render(handles["libGLESv2.so.2"], args.seconds, prefix, egl.node)
+    finally:
+        egl.close()
+    print("PASS hardware=PowerVR shader=PASS pixels=PASS frames=%d elapsed=%.3fs" %
+          (frame, elapsed), flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failure, OSError, ValueError, AttributeError) as exc:
+        print("FAIL: " + str(exc), file=sys.stderr, flush=True)
+        sys.exit(1)

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Switch between our kernel and the official Radxa r5 kernel (5.15.147-18),
+# used to tell our kernel build apart from the vendor boot chain.
+# Takes effect on the next cold boot; use 'off' to restore.
+set -e
+dir=/usr/share/a7s-vendor-kernel
+case "${1:-}" in
+on)
+	[ -f /extlinux/Image.ours ] || cp -a /extlinux/Image /extlinux/Image.ours
+	[ -f /extlinux/sunxi.dtb.ours ] || cp -a /extlinux/sunxi.dtb /extlinux/sunxi.dtb.ours
+	cp -f "$dir/vmlinuz-5.15.147-18-a733" /extlinux/Image
+	cp -f "$dir/sunxi-radxa.dtb" /extlinux/sunxi.dtb
+	sync
+	echo "official Radxa kernel active -> power-cycle, then: sudo a7s-npu-test"
+	ls -l /extlinux/Image /extlinux/sunxi.dtb
+	;;
+off)
+	if [ -f /extlinux/Image.ours ]; then
+		cp -f /extlinux/Image.ours /extlinux/Image
+		cp -f /extlinux/sunxi.dtb.ours /extlinux/sunxi.dtb
+		sync
+		echo "our kernel restored -> power-cycle"
+	else
+		echo "nothing to restore"
+	fi
+	;;
+*)
+	echo "usage: $0 on|off"
+	exit 1
+	;;
+esac

@@ -1,0 +1,5 @@
+#!/bin/sh
+# systemd runs system-shutdown hooks late, while the DRM fbdev node still exists.
+if [ -x /usr/local/bin/a7s-boot-splash ] && [ -e /dev/fb0 ]; then
+	/usr/local/bin/a7s-boot-splash --shutdown
+fi

@@ -1,0 +1,4 @@
+[network]
+/usr/share/a7s-npu/network_binary.nb
+[input]
+/usr/share/a7s-npu/input_0.dat

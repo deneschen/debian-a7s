@@ -1,0 +1,228 @@
+#!/bin/bash
+# Raw reads require an unmounted eMMC. File writes touch only a new temporary file.
+set -euo pipefail
+export LC_ALL=C
+
+# The eMMC sits on SMHC2 (4022000); its kernel mmcblk index depends on the
+# DT mmc aliases (current images: SD=mmc0, eMMC=mmc1; older ones: eMMC=mmc0).
+find_emmc_index() {
+    local host node
+    for host in /sys/class/mmc_host/mmc*; do
+        [[ -e $host ]] || continue
+        node=$(readlink -f "$host/device" 2>/dev/null || true)
+        if [[ $node == *4022000* ]]; then
+            printf '%s\n' "${host##*/mmc}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+mmc_index=$(find_emmc_index || true)
+if [[ -n $mmc_index ]]; then
+    emmc_pattern="(4022000\.(sdmmc|mmc)|mmc${mmc_index}|mmcblk${mmc_index})"
+else
+    emmc_pattern='(4022000\.(sdmmc|mmc)|mmc[0-9]|mmcblk[0-9])'
+fi
+fault_keywords='(\[ERR\]|\[WARN\]|error|warning|failed|timeout|retry|crc|sbe|dce|give up)'
+fault_pattern="$emmc_pattern.*$fault_keywords|$fault_keywords.*$emmc_pattern|kern[[:space:]]*:[[:space:]]*(err|warn|crit|alert|emerg).*$emmc_pattern"
+
+check_log() {
+    local result
+    if grep -Ei -- "$fault_pattern" "$1"; then
+        return 1
+    else
+        result=$?
+        [[ $result == 1 ]]
+    fi
+}
+
+read_hash() {
+    local input=$1 offset=$2 bytes=$3 log=$4 hash read_bytes
+    # fd 3 carries data to sha256sum; tee logs progress and finishes before we parse it.
+    hash=$({ dd if="$input" bs=4M skip="$offset" count="$bytes" \
+        iflag=direct,fullblock,skip_bytes,count_bytes status=progress 2>&1 1>&3 |
+        tee "$log" >&2; } 3>&1 | sha256sum) || return $?
+    read_bytes=$(tr '\r' '\n' < "$log" | awk '/^[0-9]+ bytes / {bytes=$1} END {print bytes}')
+    [[ $read_bytes == "$bytes" ]] || {
+        echo "FAIL: read $read_bytes bytes, expected $bytes" >&2; return 1;
+    }
+    echo "${hash%% *}"
+}
+
+if [[ ${1:-} == --check-log ]]; then
+    [[ $# == 2 && -r $2 ]] || exit 2
+    check_log "$2"
+    exit $?
+fi
+if [[ ${1:-} == --help ]]; then
+    echo 'Usage: sudo a7s-emmc-read-test [MiB=10240] [passes=3]'
+    echo '       sudo a7s-emmc-read-test --quick [passes=3]'
+    echo '       sudo a7s-emmc-read-test --full [passes=3]'
+    echo '       sudo a7s-emmc-read-test --write-dir /mounted/emmc/path [MiB=1024] [passes=3]'
+    echo '--quick reads 1 GiB each at the start, middle and end; it checks sampled regions only.'
+    echo 'PASS requires HS400 200 MHz/8-bit/1.8 V, matching data, and no eMMC warnings/errors/retries since boot.'
+    exit 0
+fi
+
+write_dir=
+full=0
+quick=0
+if [[ ${1:-} == --write-dir ]]; then
+    [[ $# -ge 2 ]] || { echo 'Missing eMMC directory'; exit 2; }
+    write_dir=$2
+    shift 2
+fi
+if [[ -z $write_dir && ( ${1:-} == --full || ${1:-} == --quick ) ]]; then
+    mode=$1
+    if [[ $mode == --full ]]; then full=1; else quick=1; fi
+    shift
+    [[ $# -le 1 ]] || { echo "Usage: $mode [passes=3]"; exit 2; }
+    size_mib=$((quick * 1024))
+    passes=${1:-3}
+else
+    size_mib=${1:-$([[ -n $write_dir ]] && echo 1024 || echo 10240)}
+    passes=${2:-3}
+    [[ $# -le 2 ]] || { echo 'Too many arguments'; exit 2; }
+fi
+[[ ( $full == 1 || $size_mib =~ ^[1-9][0-9]{0,6}$ ) && $passes =~ ^[1-9][0-9]{0,2}$ ]] || {
+    echo 'MiB and passes must be positive integers'; exit 2;
+}
+[[ $EUID == 0 ]] || { echo 'Run as root'; exit 2; }
+[[ -n $mmc_index ]] || {
+    echo 'eMMC host not found (controller 4022000)'; exit 1;
+}
+dev=/dev/mmcblk$mmc_index
+[[ -b $dev ]] || { echo "Missing $dev"; exit 1; }
+node=$(readlink -f "/sys/class/block/mmcblk$mmc_index/device")
+[[ $node == *4022000* && $(cat "$node/type") == MMC ]] || {
+    echo "Unexpected eMMC controller/card: $node"; exit 1;
+}
+expected_bytes=$((size_mib * 1048576))
+read_offsets=(0)
+coverage="first $size_mib MiB"
+if [[ -n $write_dir ]]; then
+    coverage="temporary $size_mib MiB file"
+    [[ -d $write_dir ]] || { echo 'The write directory must already exist'; exit 2; }
+    mount_device=$(findmnt -nro MAJ:MIN --target "$write_dir")
+    [[ $(readlink -f "/sys/dev/block/$mount_device") == *4022000* ]] || {
+        echo 'The write directory is not on the eMMC'; exit 2;
+    }
+    [[ $(df -Pm "$write_dir" | awk 'NR==2 {print $4}') -ge $((size_mib + 64)) ]] || {
+        echo 'Insufficient space on eMMC'; exit 2;
+    }
+else
+    mount_points=$(lsblk -nro MOUNTPOINTS "$dev")
+    if [[ $mount_points =~ [^[:space:]] ]]; then
+        echo 'Raw hash comparison requires an unmounted eMMC; use --write-dir for a mounted filesystem.'
+        exit 2
+    fi
+    capacity=$(blockdev --getsize64 "$dev")
+    if [[ $full == 1 ]]; then
+        expected_bytes=$capacity
+        coverage="entire $capacity-byte device"
+    fi
+    [[ $capacity -ge $expected_bytes ]] || {
+        echo 'Read size exceeds the eMMC size'; exit 2;
+    }
+    if [[ $quick == 1 ]]; then
+        # Offsets stay on 512-byte sectors, including the last sector of the device.
+        read_offsets=(0 $(((capacity - expected_bytes) / 2 / 512 * 512))
+            $(((capacity - expected_bytes) / 512 * 512)))
+        coverage='three 1024 MiB samples at start/middle/end'
+    fi
+fi
+
+out=$(mktemp -d /tmp/a7s-emmc-test.XXXXXX)
+test_file=
+echo "Logs: $out"
+echo "Coverage: $coverage; $passes passes"
+snapshot() {
+    local phase=$1
+    cat /sys/kernel/debug/mmc$mmc_index/ios > "$out/ios-$phase.txt"
+    if [[ -x /usr/local/bin/a7s-emmc-regdiag ]]; then
+        /usr/local/bin/a7s-emmc-regdiag > "$out/registers-$phase.txt" 2>&1 || true
+    fi
+}
+check_ios() {
+    grep -qE 'clock:[[:space:]]+200000000 Hz' "$1" &&
+        grep -qF '(8 bits)' "$1" &&
+        grep -qF '(mmc HS400)' "$1" &&
+        grep -qF '(1.80 V)' "$1"
+}
+finish() {
+    local status=$? lines
+    trap - EXIT
+    set +e
+    if [[ -n $test_file ]]; then
+        rm -f -- "$test_file" || status=1
+        sync -f "$write_dir" || status=1
+    fi
+    rm -f -- "$out/reference.bin" || status=1
+    dmesg -x > "$out/dmesg-after.txt" || status=1
+    snapshot after || status=1
+    check_ios "$out/ios-before.txt" && check_ios "$out/ios-after.txt" || status=1
+    check_log "$out/dmesg-after.txt" || status=1
+    lines=$(wc -l < "$out/dmesg-before.txt")
+    head -n "$lines" "$out/dmesg-after.txt" > "$out/dmesg-prefix.txt"
+    if cmp -s "$out/dmesg-before.txt" "$out/dmesg-prefix.txt"; then
+        tail -n +"$((lines + 1))" "$out/dmesg-after.txt" > "$out/dmesg-new.txt"
+        echo '=== New kernel messages ==='
+        cat "$out/dmesg-new.txt"
+    else
+        echo 'INCONCLUSIVE: kernel log changed or wrapped.'
+        status=1
+    fi
+    echo '=== Final MMC mode ==='
+    cat "$out/ios-after.txt"
+    if [[ $status == 0 ]]; then
+        echo "PASS: $coverage; $passes passes; data matched, HS400 retained, no eMMC warnings/errors/retries in captured boot and test logs."
+    else
+        echo 'FAIL: inspect saved logs; a completed read alone is not a clean stability result.'
+    fi
+    exit "$status"
+}
+snapshot before
+dmesg -x > "$out/dmesg-before.txt"
+trap finish EXIT
+trap 'echo "Interrupted: test is incomplete."; exit 130' INT
+trap 'echo "Terminated: test is incomplete."; exit 143' TERM
+grep -qE '\[[[:space:]]*0\.000000\].*Linux version ' "$out/dmesg-before.txt" || {
+    echo 'INCONCLUSIVE: early boot log is missing; cold boot and keep the kernel log.'; exit 1;
+}
+check_ios "$out/ios-before.txt" || { echo 'Not HS400 200 MHz/8-bit/1.8 V'; exit 1; }
+check_log "$out/dmesg-before.txt" || { echo 'FAIL: eMMC faults already present since boot'; exit 1; }
+
+declare -A first=()
+if [[ -n $write_dir ]]; then
+    [[ $(df -Pm "$out" | awk 'NR==2 {print $4}') -ge $((size_mib + 64)) ]] || {
+        echo 'Insufficient temporary space for reference data'; exit 2;
+    }
+    dd if=/dev/urandom of="$out/reference.bin" bs=4M count="$expected_bytes" iflag=fullblock,count_bytes status=none
+    [[ $(stat -c %s "$out/reference.bin") == $((size_mib * 1048576)) ]] || exit 1
+    reference_hash=$(sha256sum "$out/reference.bin")
+    first[0]=${reference_hash%% *}
+    test_file=$(mktemp "$write_dir/.a7s-emmc-test.XXXXXX")
+fi
+for ((round=1; round<=passes; round++)); do
+    input=$dev
+    if [[ -n $write_dir ]]; then
+        echo "Write round $round: $size_mib MiB"
+        dd if="$out/reference.bin" of="$test_file" bs=4M iflag=fullblock oflag=direct conv=fsync \
+            status=progress 2>&1 | tee "$out/write-$round.txt" >&2
+        input=$test_file
+    fi
+    for offset in "${read_offsets[@]}"; do
+        read_log="$out/read-$round.txt"
+        [[ $quick == 0 ]] || read_log="$out/read-$round-$offset.txt"
+        echo "Read round $round: $expected_bytes bytes at offset $offset"
+        hash=$(read_hash "$input" "$offset" "$expected_bytes" "$read_log")
+        echo "round $round offset $offset: $hash" | tee -a "$out/hashes.txt"
+        [[ -z ${first[$offset]:-} || $hash == "${first[$offset]}" ]] || {
+            echo "FAIL: data hashes differ at offset $offset"; exit 1;
+        }
+        first[$offset]=$hash
+        dmesg -x > "$out/dmesg-round-$round.txt"
+        check_log "$out/dmesg-round-$round.txt" || { echo 'FAIL: eMMC warning/error/retry'; exit 1; }
+    done
+done

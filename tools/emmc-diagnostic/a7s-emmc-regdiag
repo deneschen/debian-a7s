@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""a7s-emmc-regdiag - read-only eMMC / SMHC2 diagnostic snapshot (Cubie A7S).
+
+Collects, in a single run and without any third-party modules:
+  * SMHC2 (sdc2 @ 0x04022000) controller registers
+  * PIO 1.8V power-mode registers (0x02000000)
+  * the live device-tree node for sdc2 (all properties)
+  * MMC block device identity (name / CID / ...)
+  * debugfs ios, card state / status / ext_csd
+  * cldo5 / dc1sw2 regulator voltages
+  * filtered clk_summary (smhc / pll_peri1)
+  * filtered dmesg (mmc / smc / sdc / tm4 / ...)
+
+Nothing is written to hardware: /dev/mem is opened read-only.  The only file
+written is the optional report copy passed on the command line.
+
+Usage:
+    sudo python3 a7s-emmc-regdiag [report.txt]
+    # or, if installed in /usr/local/bin:
+    sudo a7s-emmc-regdiag [report.txt]
+"""
+
+import glob
+import mmap
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+
+SMHC2_BASE = 0x04022000
+PIO_BASE = 0x02000000
+
+SMHC_REGS = [
+    (0x000, ""), (0x004, ""), (0x008, ""), (0x00C, ""),
+    (0x010, ""), (0x014, ""), (0x018, ""), (0x01C, ""),
+    (0x054, "CSDC"), (0x104, "SFC"), (0x10C, "EDSD"),
+    (0x140, "DRV_DL"), (0x144, "SAMP_DL"), (0x148, "DS_DL"),
+    (0x300, "SMCV"),
+]
+
+PIO_REGS = [
+    (0x040, "B_SEL"), (0x048, "B_VAL"), (0x070, "B_PWR"),
+    (0x380, "A_SEL"), (0x384, "A_CTL"), (0x388, "A_VAL"),
+    (0x390, "A_PWR"),
+]
+
+
+def run(cmd):
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            universal_newlines=True, timeout=60)
+        return proc.stdout
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never die
+        return "(failed to run %s: %s)" % (" ".join(cmd), exc)
+
+
+def read_text(path):
+    try:
+        with open(path, "r", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def read_bytes(path, limit=None):
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() if limit is None else handle.read(limit)
+    except OSError:
+        return None
+
+
+def hexstr(data, limit=None):
+    shown = data if limit is None else data[:limit]
+    text = " ".join("%02x" % byte for byte in shown)
+    if limit is not None and len(data) > limit:
+        text += " ... (%d bytes total)" % len(data)
+    return text
+
+
+def dump_mem_regs(out, title, base, regs):
+    out.append("=== %s ===" % title)
+    out.append("base = 0x%08x" % base)
+    try:
+        fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+    except OSError as exc:
+        out.append("  open /dev/mem failed: %s (run as root?)" % exc)
+        out.append("")
+        return
+    try:
+        window = mmap.mmap(fd, 0x1000, flags=mmap.MAP_SHARED,
+                           prot=mmap.PROT_READ, offset=base)
+    except (OSError, ValueError) as exc:
+        out.append("  mmap failed: %s" % exc)
+        os.close(fd)
+        out.append("")
+        return
+    try:
+        for offset, name in regs:
+            value = struct.unpack_from("<I", window, offset)[0]
+            label = "0x%03x" % offset
+            if name:
+                label += " " + name
+            out.append("  %-14s = 0x%08x" % (label, value))
+    finally:
+        window.close()
+        os.close(fd)
+    out.append("")
+
+
+def find_dt_node():
+    for base in ("/proc/device-tree", "/sys/firmware/devicetree/base"):
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, _ in os.walk(base):
+            for name in dirnames:
+                if "4022000" in name:
+                    return os.path.join(dirpath, name)
+    return None
+
+
+def dump_dt_node(out, node):
+    out.append("=== live device tree node: %s ===" % node)
+    try:
+        entries = sorted(os.listdir(node))
+    except OSError as exc:
+        out.append("  unreadable: %s" % exc)
+        out.append("")
+        return
+    for name in entries:
+        path = os.path.join(node, name)
+        if os.path.isdir(path):
+            out.append("  %-26s = <subnode>" % name)
+            continue
+        data = read_bytes(path)
+        if data is None:
+            out.append("  %-26s = <unreadable>" % name)
+            continue
+        printable = bool(data) and all(
+            0x20 <= byte < 0x7F or byte == 0 for byte in data)
+        if printable and len(data) <= 64:
+            out.append("  %-26s = %s" % (
+                name, data.rstrip(b"\0").decode("ascii", "replace")))
+        else:
+            out.append("  %-26s = [%s]" % (name, hexstr(data, 64)))
+    out.append("")
+
+
+def find_emmc():
+    for blk in sorted(glob.glob("/sys/block/mmcblk*")):
+        dev = os.path.join(blk, "device")
+        card_type = read_text(os.path.join(dev, "type"))
+        if card_type and card_type.strip() == "MMC":
+            return blk, dev
+    return None, None
+
+
+def dump_debugfs(out):
+    out.append("=== debugfs mmc hosts ===")
+    hosts = sorted(glob.glob("/sys/kernel/debug/mmc[0-9]*"))
+    if not hosts:
+        out.append("  no /sys/kernel/debug/mmcN (debugfs mounted? "
+                   "try: mount -t debugfs none /sys/kernel/debug)")
+        out.append("")
+        return
+    for host in hosts:
+        out.append("  -- %s" % host)
+        ios = read_text(os.path.join(host, "ios"))
+        if ios:
+            for line in ios.strip().splitlines():
+                out.append("     %s" % line.rstrip())
+        for card in sorted(glob.glob(os.path.join(host, "mmc*:*"))):
+            out.append("     card %s" % os.path.basename(card))
+            for name in ("state", "status"):
+                value = read_text(os.path.join(card, name))
+                if value:
+                    out.append("       %-7s = %s" % (name, value.strip()))
+            ext = read_text(os.path.join(card, "ext_csd"))
+            if not ext:
+                continue
+            try:
+                data = bytes.fromhex(re.sub(r"\s+", "", ext))
+            except ValueError:
+                out.append("       ext_csd unparsable")
+                continue
+            for index, label in ((192, "EXT_CSD_REV"), (183, "BUS_WIDTH"),
+                                 (185, "HS_TIMING"),
+                                 (197, "DRIVER_STRENGTH")):
+                if index < len(data):
+                    out.append("       %-16s [%d] = 0x%02x" %
+                               (label, index, data[index]))
+            out.append("       ext_csd (%d bytes): %s" %
+                       (len(data), hexstr(data)))
+    out.append("")
+
+
+def dump_regulators(out):
+    out.append("=== regulators cldo5 / dc1sw2 ===")
+    found = False
+    for reg in sorted(glob.glob("/sys/class/regulator/regulator.*")):
+        name = (read_text(os.path.join(reg, "name")) or "").strip()
+        if "cldo5" not in name and "dc1sw2" not in name:
+            continue
+        found = True
+        microvolts = (read_text(os.path.join(reg, "microvolts")) or "?").strip()
+        state = (read_text(os.path.join(reg, "state")) or "?").strip()
+        users = (read_text(os.path.join(reg, "num_users")) or "?").strip()
+        out.append("  %-22s %s uv=%s state=%s users=%s" %
+                   (name, os.path.basename(reg), microvolts, state, users))
+    if not found:
+        out.append("  (not found)")
+    out.append("")
+
+
+def dump_clk_summary(out):
+    out.append("=== clk_summary (smhc / pll_peri1) ===")
+    summary = read_text("/sys/kernel/debug/clk/clk_summary")
+    if not summary:
+        out.append("  (unavailable)")
+        out.append("")
+        return
+    for line in summary.splitlines():
+        low = line.lower()
+        if "smhc" in low or "pll_peri1" in low:
+            out.append("  %s" % line.rstrip())
+    out.append("")
+
+
+def dump_dmesg(out):
+    out.append("=== dmesg (mmc/smc/sdc/tm4/default/cldo5) ===")
+    text = run(["dmesg"])
+    if "failed to run" in text:
+        out.append("  %s" % text.strip())
+        out.append("")
+        return
+    pattern = re.compile(r"mmc|smc |sdc|tm4|used default|cldo5", re.I)
+    lines = [line for line in text.splitlines() if pattern.search(line)]
+    if lines:
+        for line in lines[-120:]:
+            out.append("  %s" % line.rstrip())
+    elif re.search(r"permitted|restricted|denied", text, re.I):
+        out.append("  dmesg unavailable: %s" % text.strip())
+    else:
+        out.append("  (no matching lines)")
+    out.append("")
+
+
+def main():
+    out = []
+    uname = os.uname()
+    out.append("A7S eMMC/SMHC2 diagnostic snapshot")
+    out.append("time:    %s" % time.strftime("%Y-%m-%d %H:%M:%S"))
+    out.append("host:    %s" % uname.nodename)
+    out.append("kernel:  %s" % uname.release)
+    out.append("uname:   %s" % " ".join(uname))
+    out.append("cmdline: %s" % (read_text("/proc/cmdline") or "?").strip())
+    model = read_text("/proc/device-tree/model")
+    if model:
+        out.append("model:   %s" % model.rstrip("\0").strip())
+    if os.geteuid() != 0:
+        out.append("WARNING: not root - /dev/mem, debugfs and dmesg data "
+                   "will be missing")
+    out.append("")
+
+    dump_mem_regs(out, "SMHC2 registers (sdc2)", SMHC2_BASE, SMHC_REGS)
+    dump_mem_regs(out, "PIO 1.8V power-mode registers", PIO_BASE, PIO_REGS)
+
+    node = find_dt_node()
+    if node:
+        dump_dt_node(out, node)
+    else:
+        out.append("=== live device tree node for sdc2 (4022000): "
+                   "not found ===\n")
+
+    for base in ("/proc/device-tree/aliases",
+                 "/sys/firmware/devicetree/base/aliases"):
+        if os.path.isdir(base):
+            out.append("=== mmc aliases ===")
+            for name in sorted(os.listdir(base)):
+                if name.startswith("mmc"):
+                    value = read_text(os.path.join(base, name)) or "?"
+                    out.append("  %s = %s" % (name, value.rstrip("\0")))
+            out.append("")
+            break
+
+    blk, dev = find_emmc()
+    out.append("=== eMMC block device ===")
+    blocks = sorted(os.path.basename(path) for path in
+                    glob.glob("/dev/mmcblk*"))
+    out.append("  /dev/mmcblk*: %s" % (" ".join(blocks) if blocks else "(none)"))
+    if blk:
+        out.append("  device:  %s" % blk)
+        out.append("  syspath: %s" % os.path.realpath(dev))
+        for attr in ("name", "cid", "type", "manfid", "oemid", "serial",
+                     "date", "fwrev", "hwrev", "life_time"):
+            value = read_text(os.path.join(dev, attr))
+            if value:
+                out.append("  %-8s = %s" % (attr, value.strip()))
+    else:
+        out.append("  no eMMC (MMC type) block device present")
+    out.append("")
+
+    dump_debugfs(out)
+    dump_regulators(out)
+    dump_clk_summary(out)
+    dump_dmesg(out)
+
+    text = "\n".join(out) + "\n"
+    sys.stdout.write(text)
+
+    if len(sys.argv) > 1:
+        target = sys.argv[1]
+        try:
+            with open(target, "w") as handle:
+                handle.write(text)
+            sys.stdout.write("\n[saved to %s]\n" % target)
+        except OSError as exc:
+            sys.stdout.write("\n[save failed: %s]\n" % exc)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,41 @@
+#!/bin/sh
+# Try several A733 (NPU v3) models with vpm_run.  Each run reloads
+# vipcore-def.ko, which resets the NPU core at probe, so a hung core from a
+# previous attempt cannot poison the next one.
+sample=/tmp/a7s-model-sample.txt
+moddir=/usr/lib/a7s-npu/mod
+share=/usr/share/a7s-npu
+
+run_model() {
+	name="$1"
+	nb="$2"
+	input="$3"
+	echo
+	echo "########## $name"
+	echo "nb=$(basename "$nb") input=$(basename "$input")"
+	modprobe -r vipcore 2>/dev/null
+	sleep 1
+	if ! insmod "$moddir/vipcore-def.ko"; then
+		echo "!! insmod vipcore-def.ko failed"
+		modprobe vipcore
+		return 1
+	fi
+	sleep 1
+	printf '[network]\n%s\n[input]\n%s\n' "$nb" "$input" >"$sample"
+	VIP_LOG_LEVEL=4 vpm_run -s "$sample" -l 1 >/tmp/a7s-model.log 2>&1
+	echo "ret=$?"
+	tail -3 /tmp/a7s-model.log
+	echo "-- dmesg:"
+	dmesg | tail -4
+}
+
+echo "A7S NPU model matrix: $(date)"
+
+run_model "lenet (28x28, smallest)" "$share/models/lenet.nb" "$share/models/lenet_input.dat"
+run_model "resnet50 (224x224)" "$share/models/resnet50.nb" "$share/models/resnet50_input.dat"
+run_model "yolov5 (640x640)" "$share/models/yolov5.nb" "$share/models/yolov5_input.dat"
+run_model "operator sample (ShuffleNetV2, current)" "$share/network_binary.nb" "$share/input_0.dat"
+
+modprobe -r vipcore 2>/dev/null
+modprobe vipcore
+echo "A7S NPU model matrix done - please paste this whole output."

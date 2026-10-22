@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Store the DRAM training result where boot0 can reuse it.
+
+libdram trains the 2400 MHz Pstate on every boot unless the DRAM parameters
+already carry the result of an earlier training.  boot0 keeps that result in
+two raw sectors of the boot medium; this tool writes them.
+
+boot0 reports what it did, and what it compares a record against, through the
+RTC general-purpose registers.  The layout is defined in
+boot0-A7S/include/dram_cache_a733.h.
+"""
+
+import argparse
+import mmap
+import os
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+SECTOR = 512
+CACHE_LBA = 24320
+CACHE_SLOTS = 2
+RECORD_MAGIC = b"A7SDRAMC"
+RECORD_VERSION = 2
+FLAG_DISABLED = 0x1
+TRAINED_FIRST = 32
+TRAINED_WORDS = 20
+TPR1 = 23
+TPR10 = 27
+TPR1_SKIP_TRAINING = 0x80000000
+TPR10_TRAIN_2D = 0x20000000
+# Two failed cached boots in a row retire the record for this board.
+MAX_FAILS = 2
+
+GPR_BASE = 0x07090100
+GPR_CHIPID_CRC = 1
+GPR_BASE_CRC = 4
+GPR_STATE = 5
+STATE_MAGIC = 0xA7DC0000
+STATES = {1: "attempt", 2: "hit", 3: "miss", 4: "fallback", 5: "disabled"}
+HW_CONFIG = 0x48100000
+HW_CONFIG_MAX = 0x100000
+# boot0 card number -> SMHC controller of the boot medium.
+CARD_CONTROLLER = {0: "4020000", 2: "4022000"}
+
+HEAD = struct.Struct("<8sIIII4III%dI" % TRAINED_WORDS)
+
+
+class CacheError(Exception):
+    pass
+
+
+class Record:
+    def __init__(self, sequence, flags, fail_count, chipid_crc, base_crc, trained):
+        self.sequence = sequence
+        self.flags = flags
+        self.fail_count = fail_count
+        self.chipid_crc = chipid_crc
+        self.base_crc = base_crc
+        self.trained = tuple(trained)
+
+    def pack(self):
+        head = HEAD.pack(RECORD_MAGIC, RECORD_VERSION, self.sequence,
+                         self.flags, self.fail_count, self.chipid_crc, 0, 0, 0,
+                         self.base_crc, TRAINED_WORDS, *self.trained)
+        body = head + bytes(SECTOR - 4 - len(head))
+        return body + struct.pack("<I", zlib.crc32(body))
+
+    @classmethod
+    def parse(cls, data):
+        if len(data) != SECTOR:
+            return None
+        fields = HEAD.unpack_from(data)
+        (crc,) = struct.unpack_from("<I", data, SECTOR - 4)
+        if (fields[0] != RECORD_MAGIC or fields[1] != RECORD_VERSION or
+                fields[10] != TRAINED_WORDS or any(fields[6:9]) or
+                crc != zlib.crc32(data[:SECTOR - 4])):
+            return None
+        return cls(fields[2], fields[3], fields[4], fields[5], fields[9],
+                   fields[11:])
+
+    def matches(self, chipid_crc, base_crc):
+        return self.chipid_crc == chipid_crc and self.base_crc == base_crc
+
+    @property
+    def disabled(self):
+        return bool(self.flags & FLAG_DISABLED)
+
+
+def newest(records):
+    """Index of the newest record, in serial-number order like boot0."""
+    best = None
+    for index, record in enumerate(records):
+        if record is None:
+            continue
+        if best is None:
+            best = index
+            continue
+        delta = (record.sequence - records[best].sequence) & 0xFFFFFFFF
+        if 0 < delta < 0x80000000:
+            best = index
+    return best
+
+
+def parse_dram_para(blob):
+    """Return the /dram dram_paraNN words of a flattened device tree."""
+    if len(blob) < 40:
+        raise CacheError("HW_CONFIG is truncated")
+    magic, total, off_struct, off_strings = struct.unpack_from(">IIII", blob)
+    if magic != 0xD00DFEED or total > len(blob):
+        raise CacheError("HW_CONFIG is not a device tree")
+    size_struct = struct.unpack_from(">I", blob, 36)[0]
+
+    def name_at(offset):
+        end = blob.index(b"\0", offset)
+        return blob[offset:end].decode("ascii", "replace")
+
+    para = {}
+    path = []
+    offset = off_struct
+    end = off_struct + size_struct
+    while offset < end:
+        (token,) = struct.unpack_from(">I", blob, offset)
+        offset += 4
+        if token == 1:
+            name = name_at(offset)
+            offset += (len(name) + 4) & ~3
+            path.append(name)
+        elif token == 2:
+            path.pop()
+        elif token == 3:
+            length, name_offset = struct.unpack_from(">II", blob, offset)
+            offset += 8
+            name = name_at(off_strings + name_offset)
+            if path == ["", "dram"] and name.startswith("dram_para") and \
+                    length == 4:
+                para[int(name[len("dram_para"):])] = \
+                    struct.unpack_from(">I", blob, offset)[0]
+            offset += (length + 3) & ~3
+        elif token == 4:
+            continue
+        elif token == 9:
+            break
+        else:
+            raise CacheError("HW_CONFIG has a bad token")
+    if sorted(para) != list(range(96)):
+        raise CacheError("HW_CONFIG /dram has %d of 96 parameters" % len(para))
+    return [para[index] for index in range(96)]
+
+
+def trained_words(para):
+    """The freshly saved training result, or an error saying why it is unusable."""
+    if para[TPR1] & TPR1_SKIP_TRAINING:
+        raise CacheError("this boot reused a record, so it trained nothing")
+    if para[TPR10] & TPR10_TRAIN_2D:
+        raise CacheError("boot0 did not save the 2D training result")
+    words = para[TRAINED_FIRST:TRAINED_FIRST + TRAINED_WORDS]
+    if not all(words):
+        raise CacheError("the saved training result is empty")
+    return words
+
+
+def plan(status, slots, para, chipid_crc, base_crc):
+    """Decide what this boot asks for.
+
+    Returns (message, slot_index, record); record is None when the boot
+    medium needs no write.
+    """
+    state = STATES.get(status & 0xFF, "unknown")
+    last = newest(slots)
+    previous = slots[last] if last is not None else None
+    matched = previous is not None and previous.matches(chipid_crc, base_crc)
+
+    if state == "hit":
+        if matched and previous.fail_count:
+            return ("cached boot worked; clearing the failure count",
+                    (last + 1) % CACHE_SLOTS,
+                    Record((previous.sequence + 1) & 0xFFFFFFFF, 0, 0,
+                           chipid_crc, base_crc, previous.trained))
+        return "boot0 used the cached training result", None, None
+    if state == "disabled" or (matched and previous.disabled):
+        return "the cache is disabled for this board", None, None
+    if state not in ("miss", "fallback"):
+        return "boot0 state is %s; nothing to do" % state, None, None
+
+    fails = 0
+    if state == "fallback":
+        fails = previous.fail_count + 1 if matched else 1
+    words = trained_words(para)
+    sequence = (previous.sequence + 1) & 0xFFFFFFFF if previous else 1
+    flags = FLAG_DISABLED if fails >= MAX_FAILS else 0
+    target = 0 if last is None else (last + 1) % CACHE_SLOTS
+    if flags:
+        message = "cached boot failed %d times; disabling the cache" % fails
+    else:
+        message = "storing the training result (boot0 state: %s)" % state
+    return message, target, Record(sequence, flags, fails, chipid_crc, base_crc,
+                                   words)
+
+
+class Board:
+    """Access to the running board.  Tests replace this with a fixture."""
+
+    def __init__(self, root="/"):
+        self.root = Path(root)
+
+    def read_phys(self, address, length):
+        page = address & ~(mmap.PAGESIZE - 1)
+        fd = os.open(self.root / "dev/mem", os.O_RDONLY)
+        try:
+            with mmap.mmap(fd, address - page + length, mmap.MAP_SHARED,
+                           mmap.PROT_READ, offset=page) as memory:
+                start = address - page
+                return bytes(memory[start:start + length])
+        finally:
+            os.close(fd)
+
+    def registers(self):
+        """GPR0..GPR7 of the RTC block."""
+        return struct.unpack("<8I", self.read_phys(GPR_BASE, 32))
+
+    def block_device(self, card):
+        controller = CARD_CONTROLLER.get(card)
+        if controller is None:
+            raise CacheError("unknown boot card %d" % card)
+        for entry in sorted((self.root / "sys/block").glob("mmcblk[0-9]*")):
+            if controller in os.path.realpath(entry / "device"):
+                return self.root / "dev" / entry.name
+        raise CacheError("no block device on controller %s" % controller)
+
+    def _open(self, device, lba, count, flags):
+        """A direct-I/O file descriptor and its aligned bounce buffer."""
+        fd = os.open(device, flags | os.O_DIRECT)
+        try:
+            memory = mmap.mmap(-1, count * SECTOR)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd, memory
+
+    def read_sectors(self, device, lba, count):
+        fd, memory = self._open(device, lba, count, os.O_RDONLY)
+        try:
+            if os.preadv(fd, [memory], lba * SECTOR) != count * SECTOR:
+                raise CacheError("short read from %s" % device)
+            return bytes(memory)
+        finally:
+            memory.close()
+            os.close(fd)
+
+    def write_sectors(self, device, lba, data):
+        count = len(data) // SECTOR
+        fd, memory = self._open(device, lba, count, os.O_WRONLY)
+        try:
+            memory[:] = data
+            if os.pwritev(fd, [memory], lba * SECTOR) != len(data):
+                raise CacheError("short write to %s" % device)
+            os.fsync(fd)
+        finally:
+            memory.close()
+            os.close(fd)
+
+
+class Cache:
+    """The boot0 cache state, as reported by the running kernel's boot0."""
+
+    def __init__(self, board):
+        self.board = board
+        self.registers = board.registers()
+        self.chipid_crc = self.registers[GPR_CHIPID_CRC]
+        self.base_crc = self.registers[GPR_BASE_CRC]
+        self.status = self.registers[GPR_STATE]
+
+    @property
+    def known(self):
+        return (self.status & 0xFFFF0000) == STATE_MAGIC
+
+    @property
+    def state(self):
+        return STATES.get(self.status & 0xFF, "unknown")
+
+    @property
+    def card(self):
+        return (self.status >> 8) & 0xFF
+
+    def device(self):
+        if not self.known:
+            raise CacheError("boot0 did not report a cache state")
+        return self.board.block_device(self.card)
+
+    def para(self):
+        head = self.board.read_phys(HW_CONFIG, 40)
+        total = struct.unpack_from(">I", head, 4)[0]
+        if not 40 <= total <= HW_CONFIG_MAX:
+            raise CacheError("HW_CONFIG size %#x is invalid" % total)
+        return parse_dram_para(self.board.read_phys(HW_CONFIG, total))
+
+    def slots(self, device):
+        data = self.board.read_sectors(device, CACHE_LBA, CACHE_SLOTS)
+        return [Record.parse(data[index * SECTOR:(index + 1) * SECTOR])
+                for index in range(CACHE_SLOTS)]
+
+    def write(self, device, slot, record):
+        data = record.pack()
+        lba = CACHE_LBA + slot
+        self.board.write_sectors(device, lba, data)
+        if self.board.read_sectors(device, lba, 1) != data:
+            raise CacheError("read-back of %s sector %d differs" % (device, lba))
+
+    def clear(self, device):
+        self.board.write_sectors(device, CACHE_LBA, bytes(SECTOR * CACHE_SLOTS))
+
+
+def describe(cache, slots):
+    lines = ["boot0 state: %s (card %d)" % (cache.state, cache.card)
+             if cache.known else
+             "boot0 state: not reported (%#010x)" % cache.status]
+    lines.append("chip id crc: %08x" % cache.chipid_crc)
+    lines.append("base crc: %08x" % cache.base_crc)
+    for index, record in enumerate(slots):
+        if record is None:
+            lines.append("slot %d: empty" % index)
+            continue
+        lines.append("slot %d: seq %d%s, failures %d%s" % (
+            index, record.sequence, " disabled" if record.disabled else "",
+            record.fail_count,
+            "" if record.matches(cache.chipid_crc, cache.base_crc)
+            else " (other board or parameter set)"))
+    return "\n".join(lines)
+
+
+def run(command, cache):
+    if command == "status":
+        if not cache.known:
+            print(describe(cache, []))
+            return 0
+        device = cache.device()
+        print("device: %s" % device)
+        print(describe(cache, cache.slots(device)))
+        return 0
+
+    if command == "clear":
+        device = cache.device()
+        cache.clear(device)
+        print("cleared the training cache on %s; the next boot retrains" %
+              device)
+        return 0
+
+    if command == "disable":
+        device = cache.device()
+        slots = cache.slots(device)
+        last = newest(slots)
+        sequence = (slots[last].sequence + 1) & 0xFFFFFFFF \
+            if last is not None else 1
+        target = 0 if last is None else (last + 1) % CACHE_SLOTS
+        cache.write(device, target,
+                    Record(sequence, FLAG_DISABLED, 0, cache.chipid_crc,
+                           cache.base_crc, [0] * TRAINED_WORDS))
+        print("disabled the training cache on %s; every boot will train" %
+              device)
+        return 0
+
+    if not cache.known:
+        print("boot0 did not report a cache state; nothing to do")
+        return 0
+    if cache.state == "disabled":
+        print("the cache is disabled for this board")
+        return 0
+    device = cache.device()
+    # A hit already carries the trained words in the record, so only a boot
+    # that trained needs the HW_CONFIG copy.
+    para = None if cache.state == "hit" else cache.para()
+    message, target, record = plan(cache.status, cache.slots(device), para,
+                                   cache.chipid_crc, cache.base_crc)
+    print(message)
+    if record is not None:
+        cache.write(device, target, record)
+        print("wrote %s slot %d seq %d" % (device, target, record.sequence))
+    return 0
+
+
+def main(argv=None, board=None):
+    parser = argparse.ArgumentParser(
+        description="Store the DRAM training result where boot0 can reuse it.")
+    parser.add_argument("command",
+                        choices=("status", "sync", "disable", "clear"),
+                        help="status: show the state; sync: store a new result "
+                        "when boot0 asks for one; disable: train on every "
+                        "boot; clear: forget the result and retrain once")
+    args = parser.parse_args(argv)
+    try:
+        return run(args.command, Cache(board or Board()))
+    except (CacheError, OSError, ValueError) as error:
+        print("a7s-dram-cache: %s" % error, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

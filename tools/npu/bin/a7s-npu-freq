@@ -1,0 +1,15 @@
+#!/bin/sh
+# Set and verify the NPU devfreq (debug helper).
+dev=/sys/class/devfreq/3600000.npu
+hz="${1:-}"
+case "$hz" in
+492000000 | 852000000 | 1008000000) ;;
+*)
+	echo "usage: $0 492000000|852000000|1008000000"
+	exit 1
+	;;
+esac
+echo userspace >"$dev/governor"
+echo "$hz" >"$dev/userspace/set_freq"
+sleep 1
+echo "cur_freq: $(cat "$dev/cur_freq")"

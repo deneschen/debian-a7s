@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Prove that the A733 R_WDOG resets the SoC when its timer expires.
+
+This is the prerequisite for the boot0 DRAM training cache: a cached init that
+hangs must reboot the board instead of stopping it.
+
+The register layout and the 0x16AA key are the ones BL31 uses in
+sunxi_native_pm.c, already proven on this board by the reboot fix.  Only the
+timeout path is new here: MODE gets an interval code and stays enabled, with
+no write to WDT_SRST.
+
+Usage: sudo a7s-wdog-test [0|1|2|4|8|16]
+
+0 only prints the registers; anything else reboots the board.
+"""
+
+import mmap
+import os
+import struct
+import sys
+import time
+
+BASE = 0x07021000
+KEY = 0x16AA << 16
+SRST = 0x08
+CFG = 0x10
+MODE = 0x14
+OCFG = 0x18
+# sunxi_wdt.c: MODE bit0 = enable, bits[7:4] = interval code (shift 4 on A733).
+TIMEOUT_CODE = {1: 0x1, 2: 0x2, 4: 0x4, 8: 0x7, 16: 0xB}
+
+
+def main():
+    seconds = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    if seconds not in TIMEOUT_CODE and seconds != 0:
+        raise SystemExit("use one of 0 %s" % sorted(TIMEOUT_CODE))
+
+    fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+    with mmap.mmap(fd, 0x1000, mmap.MAP_SHARED,
+                   mmap.PROT_READ | mmap.PROT_WRITE, offset=BASE) as mem:
+        def read(offset):
+            return struct.unpack_from("<I", mem, offset)[0]
+
+        def write(offset, value):
+            struct.pack_into("<I", mem, offset, value)
+
+        print("before: OCFG=%08x CFG=%08x MODE=%08x SRST=%08x"
+              % (read(OCFG), read(CFG), read(MODE), read(SRST)), flush=True)
+        if not seconds:
+            return
+        write(OCFG, KEY | 0x3F)
+        write(CFG, KEY | 1)          # timeout resets the whole system
+        write(MODE, KEY)             # stop and clear any pending timeout
+        write(MODE, KEY | TIMEOUT_CODE[seconds] << 4 | 1)
+        print("armed %d s: MODE=%08x; the board must reset now"
+              % (seconds, read(MODE)), flush=True)
+        start = time.time()
+        while True:
+            time.sleep(0.25)
+            print("still running after %.2f s" % (time.time() - start),
+                  flush=True)
+
+
+if __name__ == "__main__":
+    main()

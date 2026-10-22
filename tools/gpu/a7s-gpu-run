@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Run an EGL/GLES application with the private A733 PowerVR runtime.
+
+This is a process-local launcher, not a renderer test or a security boundary.
+It does not preload libraries, select a DRM card/mode, start a display server,
+or enable Vulkan/OpenCL. Applications must still verify their renderer. The
+existing a7s-gpu-test additionally controls library load order; this launcher
+does not assume arbitrary native applications have that same compatibility.
+"""
+
+import argparse
+import errno
+import json
+import os
+from pathlib import Path
+import sys
+
+
+class Failure(RuntimeError):
+    pass
+
+
+BACKENDS = {"surfaceless": "surfaceless", "gbm": "drm",
+            "x11": "x11", "wayland": "wayland"}
+REQUIRED = (
+    "lib/libEGL.so.1", "lib/libGLESv2.so.2", "lib/libgbm.so.1",
+    "lib/libglapi.so.0", "lib/libsrv_um.so", "lib/libusc.so",
+    "lib/libglslcompiler.so", "lib/libpvr_dri_support.so",
+    "lib/libGLESv2_PVR_MESA.so", "dri/pvr_dri.so",
+)
+OVERRIDE_PREFIXES = ("LIBGL_", "MESA_", "GALLIUM_", "EGL_", "GBM_",
+                     "DRI_", "__EGL_", "__GLX_")
+DISPLAY_VARIABLES = ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY")
+
+
+def private_prefix(value):
+    prefix = Path(value).resolve(strict=True)
+    if any(character in str(prefix) for character in (":", ";", "$", "\n", "\r")):
+        raise Failure("private prefix contains a loader separator, token or newline")
+    for relative in REQUIRED:
+        path = (prefix / relative).resolve(strict=True)
+        if not path.is_relative_to(prefix) or not path.is_file():
+            raise Failure("private runtime file is missing or escapes prefix: " + relative)
+    return prefix
+
+
+def private_environment(prefix, backend, inherited):
+    if backend not in BACKENDS:
+        raise Failure("unknown EGL backend: " + backend)
+    env = dict(inherited)
+    cleared = []
+    for name in tuple(env):
+        if name in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT") or name.startswith(
+                OVERRIDE_PREFIXES):
+            cleared.append(name)
+            env.pop(name)
+    keep_display = ()
+    if backend == "x11":
+        if not env.get("DISPLAY", "").strip():
+            raise Failure("x11 backend requires DISPLAY from a running X server")
+        keep_display = ("DISPLAY", "XAUTHORITY")
+    elif backend == "wayland":
+        if not env.get("WAYLAND_DISPLAY", "").strip():
+            raise Failure("wayland backend requires WAYLAND_DISPLAY from a compositor")
+        if not env.get("XDG_RUNTIME_DIR", "").startswith("/"):
+            raise Failure("wayland backend requires an absolute XDG_RUNTIME_DIR")
+        keep_display = ("WAYLAND_DISPLAY",)
+    for name in DISPLAY_VARIABLES:
+        if name not in keep_display and name in env:
+            cleared.append(name)
+            env.pop(name)
+    # A fresh exec is required: the ELF loader caches its search path at startup.
+    settings = {
+        "LD_LIBRARY_PATH": str(prefix / "lib"),
+        "LIBGL_DRIVERS_PATH": str(prefix / "dri"),
+        "MESA_LOADER_DRIVER_OVERRIDE": "pvr",
+        "EGL_PLATFORM": BACKENDS[backend],
+        "EGL_LOG_LEVEL": "warning",
+    }
+    env.update(settings)
+    return env, settings, sorted(cleared)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=("Example: a7s-gpu-run --backend gbm -- kmscube [options]. "
+                "GBM uses Mesa's EGL_PLATFORM=drm; choose the display device in "
+                "the application. Use an external timeout for driver tests."))
+    parser.add_argument("--prefix", default="/opt/a7s-gpu",
+                        help="private runtime containing lib/ and dri/")
+    parser.add_argument("--backend", choices=tuple(BACKENDS), default="surfaceless",
+                        help="explicit EGL backend (default: surfaceless)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="validate runtime and print only launch settings, without executing")
+    parser.add_argument("command", nargs=argparse.REMAINDER,
+                        help="-- application [arguments ...]")
+    args = parser.parse_args()
+    command = args.command
+    if command[:1] == ["--"]:
+        command = command[1:]
+    if not command:
+        parser.error("an application command is required after --")
+    prefix = private_prefix(args.prefix)
+    env, settings, cleared = private_environment(prefix, args.backend, os.environ)
+    if args.dry_run:
+        print(json.dumps({"prefix": str(prefix), "backend": args.backend,
+                          "command": command, "settings": settings,
+                          "cleared": cleared}, indent=2, sort_keys=True))
+        return
+    print("a7s-gpu-run: backend=%s prefix=%s (application must verify renderer)" %
+          (args.backend, prefix), file=sys.stderr, flush=True)
+    os.execvpe(command[0], command, env)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Failure, ValueError) as exc:
+        print("a7s-gpu-run: " + str(exc), file=sys.stderr)
+        sys.exit(1)
+    except OSError as exc:
+        print("a7s-gpu-run: " + str(exc), file=sys.stderr)
+        sys.exit(127 if exc.errno == errno.ENOENT else 126)

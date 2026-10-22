@@ -1,0 +1,15 @@
+[Unit]
+Description=A7S store the DRAM training result for the next boot
+After=local-fs.target
+ConditionPathExists=/dev/mem
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a7s-dram-cache sync
+TimeoutStartSec=30
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

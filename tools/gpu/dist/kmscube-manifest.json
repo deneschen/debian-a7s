@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "artifact": {
+    "file": "kmscube",
+    "sha256": "44cde9a52f4b348f5376bca49c04c1bd24592385b5fea8ba0ac0bd0446a331ed",
+    "bytes": 1681248,
+    "architecture": "AArch64",
+    "install_path": "/opt/a7s-gpu/bin/kmscube",
+    "launch": "a7s-gpu-run --backend gbm -- kmscube"
+  },
+  "source": {
+    "project": "kmscube",
+    "snapshot": "0.0.0~git20210103",
+    "upstream_project_version": "0.0.1",
+    "modifications": [],
+    "archive_url": "https://archive.ubuntu.com/ubuntu/pool/universe/k/kmscube/kmscube_0.0.0~git20210103.orig.tar.gz",
+    "archive_sha256": "dc48a2bc4744385260bcebb466eadfe432d76e3352d5ad6b891d7837c92f3a68",
+    "descriptor_url": "https://archive.ubuntu.com/ubuntu/pool/universe/k/kmscube/kmscube_0.0.0~git20210103-1build3.dsc",
+    "descriptor_sha256": "7169282373f2f6e0c18aaff80be55fa5925ced6a4c7affb0a2d9e638e1cc8e16",
+    "archive_checksum_matches_descriptor": true,
+    "descriptor_signature_independently_verified": false,
+    "compiled_sources": [
+      {
+        "path": "common.c",
+        "sha256": "193a04cfbf4cba8b61efd33201cd0b7f5f06c0a3b5bac160dcb795fbc92ca2b8"
+      },
+      {
+        "path": "cube-shadertoy.c",
+        "sha256": "f9602103897c4af360951a9e44ec90f993d79e73cc3326294a2fae3d86315afb"
+      },
+      {
+        "path": "cube-smooth.c",
+        "sha256": "49b81faba7b40fb8fa531e7e40a1ba80a77981a9de09d55f1b8a7585ed2ca0c9"
+      },
+      {
+        "path": "cube-tex.c",
+        "sha256": "003fc3ffbdfd34975a6fefe8389aedc20e420fe0608d747cd637c1b0d366d2ed"
+      },
+      {
+        "path": "drm-atomic.c",
+        "sha256": "f6c51ce1d8ed8fafe417070d71110b943087eff921def5bd14353e753069e4bf"
+      },
+      {
+        "path": "drm-common.c",
+        "sha256": "376449deae49567c123216a7561c594e53c4db6a31f3a7bfd244867837159dd5"
+      },
+      {
+        "path": "drm-legacy.c",
+        "sha256": "1400e7ed7bf2da2636dcdb80725a779c2cd7476e579f1328512af63f52908509"
+      },
+      {
+        "path": "esTransform.c",
+        "sha256": "2955c85083ccd144b0edf7a521ebb5ab43517dda042a7b399d30dfb0cf9b810e"
+      },
+      {
+        "path": "frame-512x512-NV12.c",
+        "sha256": "c978f4ca0cc3b146b342a741ee3710353392e2496ab310cc62ade25ab5d12c60"
+      },
+      {
+        "path": "frame-512x512-RGBA.c",
+        "sha256": "9a01ec16c2fff71078d9b954b1c65e03f3be6260cc5ac12b0d86f2eae69157fb"
+      },
+      {
+        "path": "kmscube.c",
+        "sha256": "084b1f44f7c39471c9bf4e24471d91ce1c3d480beb4066a2fa1ffe1fecd0b176"
+      },
+      {
+        "path": "perfcntrs.c",
+        "sha256": "21cc5d8c18abc57e17f970d5cfb40de8b03d315ece0e4db1812f6ef1c6cfffbd"
+      }
+    ]
+  },
+  "build": {
+    "compiler": "aarch64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+    "working_directory": "/home/denes/Allwinner/A7S",
+    "command": [
+      "aarch64-linux-gnu-gcc",
+      "-std=gnu99",
+      "-O2",
+      "-g",
+      "-Wall",
+      "-Wextra",
+      "-DEGL_NO_PLATFORM_SPECIFIC_TYPES",
+      "-I/tmp/a7s-experience-20261015/native-gpu/headers/usr/include",
+      "-I/tmp/a7s-experience-20261015/display/dev/usr/include",
+      "-I/tmp/a7s-experience-20261015/display/dev/usr/include/libdrm",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/common.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/cube-shadertoy.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/cube-smooth.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/cube-tex.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/drm-atomic.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/drm-common.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/drm-legacy.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/esTransform.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/frame-512x512-NV12.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/frame-512x512-RGBA.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/kmscube.c",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube-source/kmscube-0.0.0~git20210103/perfcntrs.c",
+      "-L/home/denes/Allwinner/A7S/debian-a7s/rootfs/opt/a7s-gpu/lib",
+      "-L/home/denes/Allwinner/A7S/debian-a7s/rootfs/usr/lib/aarch64-linux-gnu",
+      "-Wl,-rpath-link,/home/denes/Allwinner/A7S/debian-a7s/rootfs/opt/a7s-gpu/lib",
+      "-Wl,-rpath-link,/home/denes/Allwinner/A7S/debian-a7s/rootfs/usr/lib/aarch64-linux-gnu",
+      "-Wl,-l:libdrm.so.2",
+      "-lgbm",
+      "-lEGL",
+      "-lGLESv2",
+      "-lm",
+      "-lpthread",
+      "-ldl",
+      "-o",
+      "/tmp/a7s-experience-20261015/native-gpu/kmscube"
+    ],
+    "diagnostics_file": "kmscube-build.log",
+    "features": {
+      "gstreamer_video_decoder": false,
+      "png_texturator": false,
+      "legacy_kms": true,
+      "atomic_kms": true
+    },
+    "header_inputs": [
+      {
+        "origin": "temporary-extracted-libdrm-dev-2.4.124-2-arm64",
+        "path": "libdrm/drm.h",
+        "sha256": "6b80aff056e2ac2e126e5144a3ce2c750292edb4d080d4689ac487dc17e4dae8"
+      },
+      {
+        "origin": "temporary-extracted-libdrm-dev-2.4.124-2-arm64",
+        "path": "libdrm/drm_fourcc.h",
+        "sha256": "b9eb43e81c809d1faa517c67fa0ed69bf4f9e8a16c423dac8bd284c52af062fb"
+      },
+      {
+        "origin": "temporary-extracted-libdrm-dev-2.4.124-2-arm64",
+        "path": "libdrm/drm_mode.h",
+        "sha256": "9f448400da792096a0eb253e7b88b410afd571ee94a0d6c6f11cdcec82d768da"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "EGL/egl.h",
+        "sha256": "b7fc152de7981da4e36957a8c8d085075c7366c81bbd27e920880464b87b7f7c"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "EGL/eglext.h",
+        "sha256": "fbc70471a706d5c36427f032fa528de72bb0cfa2efb278d82b6bf2f675543295"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "EGL/eglplatform.h",
+        "sha256": "1081d0dd1099f5f0367d21c2949e3be344d3fe37c41e7cab907b12ef71f95703"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "GLES2/gl2.h",
+        "sha256": "12b68cd454156211ce9a8f835e21fd72005324ab05b372ce6d22d58d48bb5932"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "GLES2/gl2ext.h",
+        "sha256": "4fc5b0034dcde9c125922e3e70d01489a6b335076856ee660294e1a6305a3719"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "GLES2/gl2platform.h",
+        "sha256": "f5da0747540a50be5f44aad264aae45bdf157a192c40f17487dd9a2f99c71b6c"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "GLES3/gl3.h",
+        "sha256": "cb0c9d09a19ced327f457a6c2a1e5d5d418703978cae9efe9664c60640edae04"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "GLES3/gl3platform.h",
+        "sha256": "a9e060dae5a2b11c5a889b679692b7089a10a7e03ebfbb6cf28217f6e322fb08"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "KHR/khrplatform.h",
+        "sha256": "7b1e01aaa7ad8f6fc34b5c7bdf79ebf5189bb09e2c4d2e79fc5d350623d11e83"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "gbm.h",
+        "sha256": "95f3b4a6ee5175c7cc5d47368d4efb100063fe49e5a6f5b19030ac2ceed73b81"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "xf86drm.h",
+        "sha256": "0ad87131cbdab2761eb267dd363b012b40256b56806608a587b361a8bc3e030f"
+      },
+      {
+        "origin": "temporary-extracted-host-headers",
+        "path": "xf86drmMode.h",
+        "sha256": "96d7da4829bd41f41a3e26011c7cf9a63a597d66407f3348aa9bb2bd3712e2e2"
+      },
+      {
+        "origin": "upstream",
+        "path": "common.h",
+        "sha256": "98dd9e117f03d237b124b7edb4611aabbbf8c86320f22e52a19796fbdb6d9271"
+      },
+      {
+        "origin": "upstream",
+        "path": "drm-common.h",
+        "sha256": "c119522ca4ed70649a0ee74bf8a9b884fd74719e7c1a5ce154abd579e5feaed0"
+      },
+      {
+        "origin": "upstream",
+        "path": "esUtil.h",
+        "sha256": "74eceefa3bb55dd3bda011bafe979e1306174252ae21788e817d0a6692bed157"
+      }
+    ],
+    "extracted_header_packages": [
+      {
+        "package": "libdrm-dev",
+        "version": "2.4.131-1",
+        "architecture": "amd64",
+        "sha256": "cfec0a51730336538df6c2bbb4f5b473bdcac9281def27981edbdccec99a9be9",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libegl-dev",
+        "version": "1.7.0-3",
+        "architecture": "amd64",
+        "sha256": "d0f96489f4937816b7e439f893e90c210290a82a5219ec16b1f13b4c3807bf85",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libgbm-dev",
+        "version": "26.0.8-1ubuntu0.3",
+        "architecture": "amd64",
+        "sha256": "bd9537834c98cbb3b7c2ae6e1d739b14ffaa568e8cc311274bdeedd72b8c6e32",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libgl-dev",
+        "version": "1.7.0-3",
+        "architecture": "amd64",
+        "sha256": "a8abfeb7fe6bcb9e868458d2347106bbc9ab0fecb54d92a5626f3612a2d2aef8",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libgles-dev",
+        "version": "1.7.0-3",
+        "architecture": "amd64",
+        "sha256": "2283eaee7d0c46dab34ae533272a51be7c53302fc88b5a49b1aaf48f4377da7a",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libglvnd-core-dev",
+        "version": "1.7.0-3",
+        "architecture": "amd64",
+        "sha256": "2c19eed85fb180921281b4b6678c3dda3599c1065ec499a4f1e85d861f88c2ca",
+        "use": "extracted headers only; no development binaries linked or installed"
+      },
+      {
+        "package": "libdrm-dev",
+        "version": "2.4.124-2",
+        "architecture": "arm64",
+        "sha256": "7871c74757d8d000c900dbbdb0e81a2665893fcab1704b6019953529bb4c0f4a",
+        "use": "extracted headers only; no development binaries linked or installed"
+      }
+    ],
+    "runtime_link_inputs": [
+      {
+        "path": "opt/a7s-gpu/lib/libEGL.so.1",
+        "sha256": "bc71ad8638e6dcf9da1c648358031832f2cba64021240214aacbcf5ef12d2fad"
+      },
+      {
+        "path": "opt/a7s-gpu/lib/libGLESv2.so.2",
+        "sha256": "7fc44a7140101f43c84a3d6b9c9ae42efab136aad90d5e0c6aa815ac53940706"
+      },
+      {
+        "path": "opt/a7s-gpu/lib/libgbm.so.1",
+        "sha256": "94677418405101cf79292c5c4942c153de6d0f14534a6a73369ef19df092cab0"
+      },
+      {
+        "path": "usr/lib/aarch64-linux-gnu/libdrm.so.2",
+        "sha256": "537fa6aaa3f5f9337739aa8719a9aa30b3bd0424524e54c862d732ffe3e24803"
+      }
+    ],
+    "needed": [
+      "libdrm.so.2",
+      "libgbm.so.1",
+      "libEGL.so.1",
+      "libGLESv2.so.2",
+      "libm.so.6",
+      "libc.so.6",
+      "ld-linux-aarch64.so.1"
+    ],
+    "rpath": null,
+    "runpath": null,
+    "glibc_versions": [
+      "GLIBC_2.17",
+      "GLIBC_2.33",
+      "GLIBC_2.34"
+    ],
+    "same_paths_rebuild_byte_identical": true,
+    "rebuild_sha256": "44cde9a52f4b348f5376bca49c04c1bd24592385b5fea8ba0ac0bd0446a331ed",
+    "hermetic_toolchain_claim": false
+  },
+  "license": {
+    "expression": "MIT (upstream sources); retained header licenses",
+    "notice_file": "kmscube-COPYING",
+    "upstream_copying_sha256": "f622099ab0d274133f6e62d5fccfe970b61134d80ed036f45f8cf1e90c3d5a05",
+    "preserve_notice_when_redistributing": true
+  },
+  "validation": {
+    "host": {
+      "aarch64_elf": true,
+      "no_embedded_loader_override": true,
+      "checksum_verified": true
+    },
+    "board": {
+      "reported_by": "parent agent /root, serial session owner",
+      "report_date": "2026-10-15",
+      "renderer": "PowerVR",
+      "successful_legacy_kms_frames_reported": 1950,
+      "reported_seconds": 30,
+      "reported_fps": 64.877,
+      "successful_crtc_framebuffer_allocation_reported": true,
+      "physical_rotating_cube_confirmation": "pending at packaging time",
+      "final_image_cold_boot_test": "not performed by this agent"
+    },
+    "scope_limitations": [
+      "KMS state and frame counters do not prove visible physical output",
+      "No X11/Wayland desktop or arbitrary application compatibility claim",
+      "No video decoder validation or sustained performance benchmark",
+      "No global GBM/EGL/GLVND/LD_PRELOAD change"
+    ]
+  }
+}

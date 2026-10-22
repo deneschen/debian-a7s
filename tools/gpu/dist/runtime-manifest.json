@@ -1,0 +1,845 @@
+{
+  "source_url": "https://github.com/radxa-pkg/allwinner-prebuilt/releases/download/1.4.10-2/xserver-xorg-img-bxm_1.21.1-2_arm64.deb",
+  "source_deb_sha256": "c8e606db1abdea40a5b97f7905ea86901b50c5fe1b76a55356ab70dde3304c3a",
+  "ddk": "24.2@6603887",
+  "bvnc": "36.56.104.183",
+  "deployment_prefix": "/opt/a7s-gpu",
+  "deployment": "Copy runtime/. to /opt/a7s-gpu; install firmware/. separately into /lib/firmware",
+  "load_environment": {
+    "LD_LIBRARY_PATH": "/opt/a7s-gpu/lib",
+    "LIBGL_DRIVERS_PATH": "/opt/a7s-gpu/dri",
+    "MESA_LOADER_DRIVER_OVERRIDE": "pvr"
+  },
+  "system_dt_needed": [
+    "libX11-xcb.so.1",
+    "libX11.so.6",
+    "libc.so.6",
+    "libdl.so.2",
+    "libdrm.so.2",
+    "libexpat.so.1",
+    "libgcc_s.so.1",
+    "libm.so.6",
+    "libpthread.so.0",
+    "librt.so.1",
+    "libstdc++.so.6",
+    "libudev.so.1",
+    "libxcb-dri2.so.0",
+    "libxcb-dri3.so.0",
+    "libxcb-present.so.0",
+    "libxcb-randr.so.0",
+    "libxcb-shm.so.0",
+    "libxcb-sync.so.1",
+    "libxcb-xfixes.so.0",
+    "libxcb.so.1",
+    "libxshmfence.so.1",
+    "libz.so.1"
+  ],
+  "notes": [
+    "Vendor source DT_RPATH=/usr/local/lib is converted only on runtime copies to DT_RUNPATH=$ORIGIN using local patchelf.",
+    "All shipped proprietary UM libraries are retained, including dynamic OpenCL/Vulkan and diagnostic helper libraries.",
+    "No Xorg, LightDM, environment, libxcvt, Vulkan loader, ICD JSON or software DRI aliases are included.",
+    "libGL_PVR_MESA.so and libIMGEGL.so appear as optional library-name strings but are absent from the source package; GLES2 tests must not exercise those paths.",
+    "Library-name strings are not proof that a dlopen call executes; runtime loading remains to be tested."
+  ],
+  "patchelf": {
+    "version": "patchelf 0.18.0",
+    "binary_sha256": "f8a2b35d3c22a19343e04c62a36ba3ceba9e6c91641615cb7248a9e82dc0e081",
+    "deb_sha256": "dd6cde91e0a77a73335a93a4ce41801f21dac36d2158539093c241e46e11b9fc"
+  },
+  "files": [
+    {
+      "path": "firmware/rgx.fw.36.56.104.183",
+      "source_path": "lib/firmware/rgx.fw.36.56.104.183",
+      "type": "file",
+      "bytes": 139264,
+      "sha256": "43eb5d054ee98bc975274198d2ed440e2f0f50b7ffcd0996a4022949f2c7909f",
+      "source_sha256": "43eb5d054ee98bc975274198d2ed440e2f0f50b7ffcd0996a4022949f2c7909f"
+    },
+    {
+      "path": "firmware/rgx.sh.36.56.104.183",
+      "source_path": "lib/firmware/rgx.sh.36.56.104.183",
+      "type": "file",
+      "bytes": 272408,
+      "sha256": "71e1b1da9b4c6b42468e378e8b835306920568088bc6669879db4a108a7747c9",
+      "source_sha256": "71e1b1da9b4c6b42468e378e8b835306920568088bc6669879db4a108a7747c9"
+    },
+    {
+      "path": "runtime/dri/pvr_dri.so",
+      "source_path": "usr/local/lib/dri/pvr_dri.so",
+      "type": "file",
+      "bytes": 15378624,
+      "sha256": "282441affd17f8194b78347db5a6f2bd91d143e5ebee5391c72320e63a62ef01",
+      "source_sha256": "282441affd17f8194b78347db5a6f2bd91d143e5ebee5391c72320e63a62ef01",
+      "needed": [
+        "libglapi.so.0",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libz.so.1",
+        "libdl.so.2",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libgallium_dri.so",
+        "libgcc_s.so.1",
+        "libglapi.so.0",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_dri_support.so",
+        "libstdc++.so.6",
+        "libz.so.1"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libEGL.so",
+      "source_path": "usr/local/lib/libEGL.so",
+      "type": "symlink",
+      "target": "libEGL.so.1"
+    },
+    {
+      "path": "runtime/lib/libEGL.so.1",
+      "source_path": "usr/local/lib/libEGL.so.1",
+      "type": "symlink",
+      "target": "libEGL.so.1.0.0"
+    },
+    {
+      "path": "runtime/lib/libEGL.so.1.0.0",
+      "source_path": "usr/local/lib/libEGL.so.1.0.0",
+      "type": "file",
+      "bytes": 333272,
+      "sha256": "bc71ad8638e6dcf9da1c648358031832f2cba64021240214aacbcf5ef12d2fad",
+      "source_sha256": "bc71ad8638e6dcf9da1c648358031832f2cba64021240214aacbcf5ef12d2fad",
+      "needed": [
+        "libgbm.so.1",
+        "libglapi.so.0",
+        "libexpat.so.1",
+        "libX11-xcb.so.1",
+        "libxcb.so.1",
+        "libxcb-dri2.so.0",
+        "libxcb-randr.so.0",
+        "libxcb-xfixes.so.0",
+        "libdrm.so.2",
+        "libdl.so.2",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-sync.so.1",
+        "libxshmfence.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libEGL.so.1",
+        "libX11-xcb.so.1",
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libgbm.so.1",
+        "libglapi.so.0",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libxcb-dri2.so.0",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-randr.so.0",
+        "libxcb-sync.so.1",
+        "libxcb-xfixes.so.0",
+        "libxcb.so.1",
+        "libxshmfence.so.1"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libGLESv1_CM.so",
+      "source_path": "usr/local/lib/libGLESv1_CM.so",
+      "type": "symlink",
+      "target": "libGLESv1_CM.so.1"
+    },
+    {
+      "path": "runtime/lib/libGLESv1_CM.so.1",
+      "source_path": "usr/local/lib/libGLESv1_CM.so.1",
+      "type": "symlink",
+      "target": "libGLESv1_CM.so.1.1.0"
+    },
+    {
+      "path": "runtime/lib/libGLESv1_CM.so.1.1.0",
+      "source_path": "usr/local/lib/libGLESv1_CM.so.1.1.0",
+      "type": "file",
+      "bytes": 34800,
+      "sha256": "1323307a2097f75705adfc656e94c940c7b79afb5c2638f372e8cd31bd0ef601",
+      "source_sha256": "1323307a2097f75705adfc656e94c940c7b79afb5c2638f372e8cd31bd0ef601",
+      "needed": [
+        "libglapi.so.0"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libGLESv1_CM.so.1",
+        "libglapi.so.0"
+      ],
+      "max_glibc": null
+    },
+    {
+      "path": "runtime/lib/libGLESv1_CM_PVR_MESA.so",
+      "source_path": "usr/lib/libGLESv1_CM_PVR_MESA.so",
+      "type": "symlink",
+      "target": "libGLESv1_CM_PVR_MESA.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libGLESv1_CM_PVR_MESA.so.24.2.6603887",
+      "source_path": "usr/lib/libGLESv1_CM_PVR_MESA.so.24.2.6603887",
+      "type": "file",
+      "bytes": 629944,
+      "sha256": "aa9f4b4f5d0fdbf5ad52c619b3bec830d0f93ab591f8efe04aca68ad4f370fd7",
+      "source_sha256": "99c2ebc0b62633a87c724b3d764c5f3df669317f8dee9f0996a8f25bbaa2d7bb",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libpvr_dri_support.so",
+        "libsrv_um.so",
+        "libusc.so",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libGLESv1_CM_PVR_MESA.so",
+        "libc.so.6",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_dri_support.so",
+        "libsrv_um.so",
+        "libusc.so"
+      ],
+      "max_glibc": "2.17"
+    },
+    {
+      "path": "runtime/lib/libGLESv2.so",
+      "source_path": "usr/local/lib/libGLESv2.so",
+      "type": "symlink",
+      "target": "libGLESv2.so.2"
+    },
+    {
+      "path": "runtime/lib/libGLESv2.so.2",
+      "source_path": "usr/local/lib/libGLESv2.so.2",
+      "type": "symlink",
+      "target": "libGLESv2.so.2.0.0"
+    },
+    {
+      "path": "runtime/lib/libGLESv2.so.2.0.0",
+      "source_path": "usr/local/lib/libGLESv2.so.2.0.0",
+      "type": "file",
+      "bytes": 78360,
+      "sha256": "7fc44a7140101f43c84a3d6b9c9ae42efab136aad90d5e0c6aa815ac53940706",
+      "source_sha256": "7fc44a7140101f43c84a3d6b9c9ae42efab136aad90d5e0c6aa815ac53940706",
+      "needed": [
+        "libglapi.so.0"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libGLESv2.so.2",
+        "libglapi.so.0"
+      ],
+      "max_glibc": null
+    },
+    {
+      "path": "runtime/lib/libGLESv2_PVR_MESA.so",
+      "source_path": "usr/lib/libGLESv2_PVR_MESA.so",
+      "type": "symlink",
+      "target": "libGLESv2_PVR_MESA.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libGLESv2_PVR_MESA.so.24.2.6603887",
+      "source_path": "usr/lib/libGLESv2_PVR_MESA.so.24.2.6603887",
+      "type": "file",
+      "bytes": 1642224,
+      "sha256": "00a64f29f542280dcca64da97f9f2c8668356fba3a304bcc0d267d875e027700",
+      "source_sha256": "fe1453c5b185e54389573787e37412e7c11ac06521b8d1cf78860f15ac862e20",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libpvr_dri_support.so",
+        "libsrv_um.so",
+        "libglslcompiler.so",
+        "libusc.so",
+        "libm.so.6",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libGLESv2_PVR_MESA.so",
+        "libc.so.6",
+        "libglslcompiler.so",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_dri_support.so",
+        "librt.so.1",
+        "libsrv_um.so",
+        "libusc.so"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libOpenCL.so",
+      "source_path": "usr/lib/libOpenCL.so",
+      "type": "symlink",
+      "target": "libPVROCL.so.1"
+    },
+    {
+      "path": "runtime/lib/libOpenCL.so.1",
+      "source_path": "usr/lib/libOpenCL.so.1",
+      "type": "symlink",
+      "target": "libPVROCL.so.1"
+    },
+    {
+      "path": "runtime/lib/libPVROCL.so",
+      "source_path": "usr/lib/libPVROCL.so",
+      "type": "symlink",
+      "target": "libPVROCL.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libPVROCL.so.1",
+      "source_path": "usr/lib/libPVROCL.so.1",
+      "type": "symlink",
+      "target": "libPVROCL.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libPVROCL.so.24.2.6603887",
+      "source_path": "usr/lib/libPVROCL.so.24.2.6603887",
+      "type": "file",
+      "bytes": 516752,
+      "sha256": "63b955ac5c5be9b7024040745c2d9b28ec87b205d9546fe8973296e578076478",
+      "source_sha256": "5a355d13de8fad140093feb995ef3aaed95798795e53057beead80294724b6fc",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libusc.so",
+        "libpthread.so.0",
+        "libdl.so.2",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libIMGEGL.so",
+        "libPVROCL.so.1",
+        "libc.so.6",
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_dri_support.so",
+        "libsrv_um.so",
+        "libstdc++.so.6",
+        "libufwriter.so",
+        "libusc.so"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libPVRScopeServices.so",
+      "source_path": "usr/lib/libPVRScopeServices.so",
+      "type": "symlink",
+      "target": "libPVRScopeServices.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libPVRScopeServices.so.24.2.6603887",
+      "source_path": "usr/lib/libPVRScopeServices.so.24.2.6603887",
+      "type": "file",
+      "bytes": 80176,
+      "sha256": "bd46a22a51fe14a8ad8dc06686ae5d25f1fc68eded9af00e36a3ff04f2d0b14e",
+      "source_sha256": "020b4dcd6892e5f905d7ec31d67c39689c49729ff755f41e1921be68947422bd",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libdl.so.2",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libPVRScopeServices.so",
+        "libc.so.6",
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libsrv_um.so",
+        "libstdc++.so.6"
+      ],
+      "max_glibc": "2.17"
+    },
+    {
+      "path": "runtime/lib/libVK_IMG.so",
+      "source_path": "usr/lib/libVK_IMG.so",
+      "type": "symlink",
+      "target": "libVK_IMG.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libVK_IMG.so.1",
+      "source_path": "usr/lib/libVK_IMG.so.1",
+      "type": "symlink",
+      "target": "libVK_IMG.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libVK_IMG.so.24.2.6603887",
+      "source_path": "usr/lib/libVK_IMG.so.24.2.6603887",
+      "type": "file",
+      "bytes": 919944,
+      "sha256": "cfcf86a52d8ee6e7ce4ccfb0193dddffb74fdd24e742b8c1737b1a36647056fb",
+      "source_sha256": "6bbb29dff35d3b80886d6007aab45f892e399789dcc7a1b2586361a15242db12",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libusc.so",
+        "libufwriter.so",
+        "libm.so.6",
+        "librt.so.1",
+        "libpthread.so.0",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libX11-xcb.so.1",
+        "libX11.so.6",
+        "libxcb.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libVK_IMG.so.1",
+        "libX11-xcb.so.1",
+        "libX11.so.6",
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_mesa_wsi.so",
+        "librt.so.1",
+        "libsrv_um.so",
+        "libufwriter.so",
+        "libusc.so",
+        "libxcb.so.1"
+      ],
+      "max_glibc": "2.17"
+    },
+    {
+      "path": "runtime/lib/libgbm.so",
+      "source_path": "usr/local/lib/libgbm.so",
+      "type": "symlink",
+      "target": "libgbm.so.1"
+    },
+    {
+      "path": "runtime/lib/libgbm.so.1",
+      "source_path": "usr/local/lib/libgbm.so.1",
+      "type": "symlink",
+      "target": "libgbm.so.1.0.0"
+    },
+    {
+      "path": "runtime/lib/libgbm.so.1.0.0",
+      "source_path": "usr/local/lib/libgbm.so.1.0.0",
+      "type": "file",
+      "bytes": 93456,
+      "sha256": "94677418405101cf79292c5c4942c153de6d0f14534a6a73369ef19df092cab0",
+      "source_sha256": "94677418405101cf79292c5c4942c153de6d0f14534a6a73369ef19df092cab0",
+      "needed": [
+        "libdrm.so.2",
+        "libdl.so.2",
+        "libexpat.so.1",
+        "libxcb-randr.so.0",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libgbm.so.1",
+        "libglapi.so.0",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libxcb-randr.so.0"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libglapi.so",
+      "source_path": "usr/local/lib/libglapi.so",
+      "type": "symlink",
+      "target": "libglapi.so.0"
+    },
+    {
+      "path": "runtime/lib/libglapi.so.0",
+      "source_path": "usr/local/lib/libglapi.so.0",
+      "type": "symlink",
+      "target": "libglapi.so.0.0.0"
+    },
+    {
+      "path": "runtime/lib/libglapi.so.0.0.0",
+      "source_path": "usr/local/lib/libglapi.so.0.0.0",
+      "type": "file",
+      "bytes": 446096,
+      "sha256": "7feb89342d531535c7e5f0fbde77c19a9d6eac22c3c5d7a1bf0bf994812508a4",
+      "source_sha256": "7feb89342d531535c7e5f0fbde77c19a9d6eac22c3c5d7a1bf0bf994812508a4",
+      "needed": [
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libglapi.so.0",
+        "libpthread.so.0"
+      ],
+      "max_glibc": "2.17"
+    },
+    {
+      "path": "runtime/lib/libglslcompiler.so",
+      "source_path": "usr/lib/libglslcompiler.so",
+      "type": "symlink",
+      "target": "libglslcompiler.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libglslcompiler.so.24.2.6603887",
+      "source_path": "usr/lib/libglslcompiler.so.24.2.6603887",
+      "type": "file",
+      "bytes": 973376,
+      "sha256": "8ff8aa04dba5250089f398f0d01eea43df5aafc6658adfe03fa516815416516a",
+      "source_sha256": "55a6dbd1b9982b8923cfd25a66ecd74fb6ddf755289df3922979377a4f80044c",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libusc.so",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libgcc_s.so.1",
+        "libglslcompiler.so",
+        "libm.so.6",
+        "libsrv_um.so",
+        "libstdc++.so.6",
+        "libusc.so"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libpvr_dri_support.so",
+      "source_path": "usr/lib/libpvr_dri_support.so",
+      "type": "symlink",
+      "target": "libpvr_dri_support.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libpvr_dri_support.so.24.2.6603887",
+      "source_path": "usr/lib/libpvr_dri_support.so.24.2.6603887",
+      "type": "file",
+      "bytes": 331152,
+      "sha256": "c2cc246f1d958476a3bd1b8d2732427955833e9ee57f02f3ffdb2eec8b13930b",
+      "source_sha256": "cab75317118b014aad2bb5f9c53527247758f15efe895580d0ca0d73581c2c3f",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libdl.so.2",
+        "libpthread.so.0",
+        "libdrm.so.2",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libGLESv1_CM_PVR_MESA.so",
+        "libGLESv2_PVR_MESA.so",
+        "libGL_PVR_MESA.so",
+        "libPVROCL.so",
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libpthread.so.0",
+        "libpvr_dri_support.so",
+        "libsrv_um.so"
+      ],
+      "max_glibc": "2.28"
+    },
+    {
+      "path": "runtime/lib/libpvr_mesa_wsi.so",
+      "source_path": "usr/local/lib/libpvr_mesa_wsi.so",
+      "type": "file",
+      "bytes": 4653768,
+      "sha256": "4a2ca601e1856440e9fca9f2c1b5a8e7ce8a1d21cf65c2e8311f9eb18fd33b93",
+      "source_sha256": "4a2ca601e1856440e9fca9f2c1b5a8e7ce8a1d21cf65c2e8311f9eb18fd33b93",
+      "needed": [
+        "libexpat.so.1",
+        "libxcb.so.1",
+        "libX11-xcb.so.1",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-xfixes.so.0",
+        "libxcb-sync.so.1",
+        "libxcb-randr.so.0",
+        "libxcb-shm.so.0",
+        "libxshmfence.so.1",
+        "libdrm.so.2",
+        "libudev.so.1",
+        "libz.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libc.so.6"
+      ],
+      "runpath": [],
+      "rpath": [],
+      "library_name_strings": [
+        "libX11-xcb.so.1",
+        "libc.so.6",
+        "libdrm.so.2",
+        "libexpat.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libpvr_mesa_wsi.so",
+        "libudev.so.1",
+        "libxcb-dri3.so.0",
+        "libxcb-present.so.0",
+        "libxcb-randr.so.0",
+        "libxcb-shm.so.0",
+        "libxcb-sync.so.1",
+        "libxcb-xfixes.so.0",
+        "libxcb.so.1",
+        "libxshmfence.so.1",
+        "libz.so.1"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libsrv_um.so",
+      "source_path": "usr/lib/libsrv_um.so",
+      "type": "symlink",
+      "target": "libsrv_um.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libsrv_um.so.24.2.6603887",
+      "source_path": "usr/lib/libsrv_um.so.24.2.6603887",
+      "type": "file",
+      "bytes": 473992,
+      "sha256": "b5354e719689c88a496ea95f9d7d5b5fdea8b5f5fb1ea8a9550f6a5ab86d77f2",
+      "source_sha256": "056a3c65f267636ddcaa58aec0079f0b486503775aa833241f28bb1f6fc6574e",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libm.so.6",
+        "libdl.so.2",
+        "librt.so.1",
+        "libpthread.so.0",
+        "libdrm.so.2",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libdl.so.2",
+        "libdrm.so.2",
+        "libm.so.6",
+        "libpthread.so.0",
+        "librt.so.1",
+        "libsrv_um.so"
+      ],
+      "max_glibc": "2.30"
+    },
+    {
+      "path": "runtime/lib/libsutu_display.so",
+      "source_path": "usr/lib/libsutu_display.so",
+      "type": "symlink",
+      "target": "libsutu_display.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libsutu_display.so.24.2.6603887",
+      "source_path": "usr/lib/libsutu_display.so.24.2.6603887",
+      "type": "file",
+      "bytes": 51936,
+      "sha256": "7d341d0e6220cd713d9b321945d966ac8d337ef311368dee0d58534041145eae",
+      "source_sha256": "322b9cb8c83dc6a015666a250814d9bf2e5d8ca6c250f3e2ac5db7fd52c405aa",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libpthread.so.0",
+        "libdrm.so.2",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libdrm.so.2",
+        "libpthread.so.0",
+        "libsrv_um.so",
+        "libsutu_display.so"
+      ],
+      "max_glibc": "2.17"
+    },
+    {
+      "path": "runtime/lib/libufwriter.so",
+      "source_path": "usr/lib/libufwriter.so",
+      "type": "symlink",
+      "target": "libufwriter.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libufwriter.so.24.2.6603887",
+      "source_path": "usr/lib/libufwriter.so.24.2.6603887",
+      "type": "file",
+      "bytes": 50152936,
+      "sha256": "9bbe297e5b245c27281cfd3e3c9ca4ba486d96b6cbdb228c44ad9a36913bb5d5",
+      "source_sha256": "0016cc5859515916c85866a0aebc75afa7cc0405a631f9f038b7ecd48f5144e9",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libusc.so",
+        "libsrv_um.so",
+        "libpthread.so.0",
+        "libdl.so.2",
+        "libstdc++.so.6",
+        "libm.so.6",
+        "libgcc_s.so.1",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libdl.so.2",
+        "libgcc_s.so.1",
+        "libm.so.6",
+        "libpthread.so.0",
+        "libsrv_um.so",
+        "libstdc++.so.6",
+        "libufwriter.so",
+        "libusc.so"
+      ],
+      "max_glibc": "2.29"
+    },
+    {
+      "path": "runtime/lib/libusc.so",
+      "source_path": "usr/lib/libusc.so",
+      "type": "symlink",
+      "target": "libusc.so.24.2.6603887"
+    },
+    {
+      "path": "runtime/lib/libusc.so.24.2.6603887",
+      "source_path": "usr/lib/libusc.so.24.2.6603887",
+      "type": "file",
+      "bytes": 2087152,
+      "sha256": "bdbeff213a1dfbdfae9d4b44a5d2853bafc74d10d9c1d9644e79810373fc9a57",
+      "source_sha256": "45f6b8b9816e05df4845dc4125b54e9b9b395992b07ef8896db23f69a3dc8b1f",
+      "source_runpath": [],
+      "source_rpath": [
+        "/usr/local/lib"
+      ],
+      "transformation": "patchelf --set-rpath '$ORIGIN' on runtime copy only",
+      "needed": [
+        "libsrv_um.so",
+        "libm.so.6",
+        "libc.so.6"
+      ],
+      "runpath": [
+        "$ORIGIN"
+      ],
+      "rpath": [],
+      "library_name_strings": [
+        "libc.so.6",
+        "libm.so.6",
+        "libsrv_um.so",
+        "libusc.so"
+      ],
+      "max_glibc": "2.29"
+    }
+  ],
+  "archive_sha256": "06b93f0e745f80467d25ae9c92bfd10b55d19d1d15576b45e14f6d5097dbe5c7",
+  "archive_bytes": 31172029
+}

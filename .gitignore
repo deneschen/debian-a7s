@@ -1,0 +1,10 @@
+# Build inputs and outputs stay out of the repository; configure-rootfs.sh and
+# build-image.sh regenerate them.
+/apt-state/
+/local-repo/
+/rootfs/
+/rootfs.ext4
+/debian-trixie-a7s.img
+/boot-seed-32M.img
+/archive-*/
+/reports/

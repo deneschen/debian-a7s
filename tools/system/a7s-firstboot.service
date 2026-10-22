@@ -1,0 +1,18 @@
+[Unit]
+Description=A7S optional provisioning and root filesystem expansion
+After=local-fs.target
+Before=network-pre.target ssh.service networking.service
+Before=wpa_supplicant.service wpa_supplicant@wlan0.service
+Wants=network-pre.target
+ConditionPathExists=!/etc/a7s/firstboot.disabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a7s-firstboot
+TimeoutStartSec=180
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

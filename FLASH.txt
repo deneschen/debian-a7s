@@ -1,0 +1,45 @@
+Debian 13.6 (trixie) arm64 for Radxa Cubie A7S
+Kernel: 5.15.147-21-a733
+Root partition: PARTUUID=b8c71148-01 (stable across SD-card enumeration)
+Image:  debian-trixie-a7s.img  (4 GiB sparse, ~270 MiB on disk)
+
+If the board already has this Debian image and only stops at
+"zimage: Bad magic!" or "FDT image overlaps OS image", rewrite
+FIP (keeps the rootfs):
+
+  sudo bash ../Share/flash.sh --yes /dev/sdX \
+      ../boot0-A7S/build/boot0_sdcard_sun60iw2p1.bin \
+      ../boot0-A7S/build/fip.bin
+
+That writes boot0 at LBA 256 and the same FIP at LBA 32800 (primary)
+and LBA 24576 (backup). A whole-disk path is recommended; if a partition
+path is supplied, flash.sh resolves it to its parent disk before writing.
+
+Fresh card, let flash.sh auto-detect and write the full-disk image
+(replace /dev/sdX with the disk):
+
+  sudo bash ../Share/flash.sh --yes /dev/sdX ./debian-trixie-a7s.img
+
+Preview all checks and the exact dd command without writing:
+
+  bash ../Share/flash.sh --dry-run /dev/sdX ./debian-trixie-a7s.img
+
+Do not run a second boot0/FIP flash after a full-image write. They are
+already at:
+  LBA 256     boot0
+  LBA 24576   FIP backup
+  LBA 32800   FIP primary
+  32 MiB      ext4 root (PARTUUID=b8c71148-01) with /extlinux
+
+Serial: 115200 8N1 on UART0 (ttyAS0)
+Login:  root / a7s
+        debian / debian   (sudo)
+
+After login:
+  uname -r          # 5.15.147-21-a733
+  depmod -a
+  modprobe sunxi-gmac
+  ip link
+  apt update        # needs Ethernet/DHCP
+
+Do not apt-install linux-image-*. Use this tree's kernel only.

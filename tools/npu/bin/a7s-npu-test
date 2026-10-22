@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run the NPU sample and print diagnostics.
+echo "=== memory ==="
+head -1 /proc/meminfo
+echo "=== active NPU libs ==="
+sha256sum /usr/lib/a7s-npu/libNBGlinker.so /usr/lib/a7s-npu/libVIPhal.so
+echo "=== NPU freq / rail ==="
+echo "cur_freq: $(cat /sys/class/devfreq/3600000.npu/cur_freq 2>/dev/null)"
+dmesg | grep -m1 "Want set npu vol"
+grep -E "^ *axp8191-dcdc2" /sys/kernel/debug/regulator/regulator_summary
+echo "=== vpm_run ==="
+vpm_run -s /usr/share/a7s-npu/sample.txt -l 1
+ret=$?
+echo "=== vpm_run exit: $ret ==="
+echo "=== dmesg tail ==="
+dmesg | tail -40
+exit "$ret"

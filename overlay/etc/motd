@@ -1,0 +1,26 @@
+
+Debian 13 (trixie) arm64 on Radxa Cubie A7S (Allwinner A733)
+Kernel: 5.15.147-21-a733 (in-tree BSP, not Debian linux-image)
+
+Serial: ttyAS0 115200
+Change factory passwords before exposing this system to an untrusted network.
+
+Load example modules:
+  depmod -a
+  modprobe sunxi-gmac
+  ip link
+
+Health and accelerators:
+  a7s-health
+  a7s-gpu-test
+  a7s-gpu-run -- a7s-gpu-native-smoke
+  a7s-gpu-run --backend surfaceless -- <EGL/GLES application>
+
+Freshly flashed images expand rootfs automatically on the actual boot medium.
+Optional provisioning: /etc/a7s/firstboot.json (root-owned, mode 0600).
+Inspect first-boot state: sudo a7s-firstboot --status
+Manual expansion/retry:
+  sudo a7s-expand-rootfs
+
+Do not install linux-image-* from apt; it will not boot this SoC.
+

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Switch the active A733 NPU userspace library set (debug helper).
+set -e
+sets=/usr/lib/a7s-npu-sets
+if [ $# -ne 1 ] || [ ! -d "$sets/$1" ]; then
+	echo "usage: a7s-npu-libs <set>"
+	echo "available sets:"
+	ls "$sets"
+	exit 1
+fi
+cp -f "$sets/$1/libNBGlinker.so" "$sets/$1/libVIPhal.so" /usr/lib/a7s-npu/
+echo "active NPU libs: $1"
+sha256sum /usr/lib/a7s-npu/libNBGlinker.so /usr/lib/a7s-npu/libVIPhal.so

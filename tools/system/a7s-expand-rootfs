@@ -1,0 +1,49 @@
+#!/bin/bash
+# Grow the root partition and filesystem to fill the whole eMMC/SD card.
+# The image is 4 GiB; after flashing it onto a larger card run:
+#   sudo a7s-expand-rootfs
+set -euo pipefail
+
+log() { printf '%s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run as root: sudo a7s-expand-rootfs"
+
+root_src=$(findmnt -n -o SOURCE /)
+log "root device : $root_src"
+
+part_name=$(basename "$root_src")
+part_file="/sys/class/block/$part_name/partition"
+
+if [ -r "$part_file" ]; then
+    part_num=$(cat "$part_file")
+    disk_name=$(lsblk -no PKNAME "$root_src" | head -n1)
+    [ -n "$disk_name" ] || die "cannot determine the whole disk of $root_src"
+    disk="/dev/$disk_name"
+
+    disk_bytes=$(blockdev --getsize64 "$disk")
+    part_bytes=$(blockdev --getsize64 "$root_src")
+    log "whole disk  : $disk (partition $part_num)"
+    log "size        : disk $((disk_bytes / 1048576)) MiB, partition $((part_bytes / 1048576)) MiB"
+
+    if [ "$part_bytes" -lt "$((disk_bytes - 1048576))" ]; then
+        log "growing partition $part_num to fill the disk ..."
+        rc=0
+        growpart "$disk" "$part_num" || rc=$?
+        case "$rc" in
+            0) : ;;
+            1) log "partition unchanged (already expanded?)" ;;
+            *) die "growpart failed with status $rc" ;;
+        esac
+    else
+        log "partition already fills the disk"
+    fi
+else
+    log "root is not on a partition; resizing the filesystem directly"
+fi
+
+log "resizing ext4 filesystem on $root_src ..."
+resize2fs "$root_src" || die "resize2fs failed; reboot and run a7s-expand-rootfs again"
+
+log ""
+df -h /

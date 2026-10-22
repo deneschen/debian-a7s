@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Read-only A7S health inventory, not a GPU/NPU or display acceptance test."""
+
+import argparse
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+
+class Probe:
+    def __init__(self, root=None):
+        self.live = root is None
+        self.root = Path(root if root is not None else "/").resolve()
+
+    def path(self, name):
+        path = self.root / name.lstrip("/")
+        try:
+            if not path.resolve().is_relative_to(self.root):
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return path
+
+    def text(self, name):
+        path = self.path(name)
+        if path is None:
+            return None
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                return stream.read(65536).strip()
+        except (OSError, ValueError):
+            return None
+
+    def integer(self, name):
+        value = self.text(name)
+        try:
+            return int(value, 16 if value.lower().startswith("0x") else 10)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def entries(self, name, pattern):
+        path = self.path(name)
+        if path is None:
+            return []
+        try:
+            return sorted(
+                (entry.name for entry in path.iterdir()
+                 if re.fullmatch(pattern, entry.name) and self.path(name + "/" + entry.name)),
+                key=lambda item: (len(item), item),
+            )
+        except OSError:
+            return []
+
+    def byte_length(self, name):
+        path = self.path(name)
+        if path is None:
+            return None
+        try:
+            with path.open("rb") as stream:
+                return len(stream.read(65536))
+        except OSError:
+            return None
+
+    def device(self, name):
+        path = self.path(name)
+        try:
+            present = path is not None and path.exists()
+            return {
+                "path": name, "present": present,
+                "readable": present and os.access(path, os.R_OK),
+                "writable": present and os.access(path, os.W_OK),
+            }
+        except OSError:
+            return {"path": name, "present": False, "readable": False, "writable": False}
+
+    def driver(self, name):
+        path = self.path(name + "/device/driver")
+        try:
+            if path is not None and path.exists():
+                return path.resolve().name
+        except (OSError, RuntimeError):
+            pass
+        # Some drivers expose only a uevent; never include the whole file.
+        for line in (self.text(name + "/device/uevent") or "").splitlines():
+            if line.startswith("DRIVER="):
+                return line.partition("=")[2]
+        return None
+
+    def command_json(self, arguments):
+        if not self.live:
+            return None
+        try:
+            result = subprocess.run(arguments, capture_output=True, text=True,
+                                    timeout=3, check=False)
+            return json.loads(result.stdout) if result.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    def cpu(self):
+        policies = []
+        for name in self.entries("/sys/devices/system/cpu/cpufreq", r"policy[0-9]+"):
+            base = "/sys/devices/system/cpu/cpufreq/" + name
+            policies.append({
+                "name": name, "cpus": self.text(base + "/related_cpus"),
+                "current_khz": self.integer(base + "/scaling_cur_freq"),
+                "maximum_khz": self.integer(base + "/scaling_max_freq"),
+                "hardware_maximum_khz": self.integer(base + "/cpuinfo_max_freq"),
+                "governor": self.text(base + "/scaling_governor"),
+            })
+        return {"status": "available" if policies else "unavailable", "policies": policies}
+
+    def thermal(self):
+        zones = []
+        cooling = []
+        for name in self.entries("/sys/class/thermal", r"thermal_zone[0-9]+"):
+            base = "/sys/class/thermal/" + name
+            zones.append({"name": name, "type": self.text(base + "/type"),
+                          "temperature_millicelsius": self.integer(base + "/temp"),
+                          "policy": self.text(base + "/policy")})
+        for name in self.entries("/sys/class/thermal", r"cooling_device[0-9]+"):
+            base = "/sys/class/thermal/" + name
+            cooling.append({"name": name, "type": self.text(base + "/type"),
+                            "current_state": self.integer(base + "/cur_state"),
+                            "maximum_state": self.integer(base + "/max_state")})
+        return {"status": "available" if zones or cooling else "unavailable",
+                "zones": zones, "cooling": cooling}
+
+    def display(self):
+        cards = []
+        connectors = []
+        extcon = []
+        for name in self.entries("/sys/class/drm", r"card[0-9]+"):
+            cards.append({"name": name, "driver": self.driver("/sys/class/drm/" + name)})
+        for name in self.entries("/sys/class/drm", r"card[0-9]+-[A-Za-z0-9_-]+"):
+            base = "/sys/class/drm/" + name
+            modes = self.text(base + "/modes")
+            connectors.append({
+                "name": name, "status": self.text(base + "/status"),
+                "kms_enabled": self.text(base + "/enabled"),
+                "edid_bytes": self.byte_length(base + "/edid"),
+                "modes": modes.splitlines() if modes is not None else None,
+            })
+        for name in self.entries("/sys/class/extcon", r"extcon[0-9]+"):
+            base = "/sys/class/extcon/" + name
+            if self.text(base + "/name") != "drm-dp":
+                continue
+            states = {}
+            for line in (self.text(base + "/state") or "").splitlines():
+                key, _, value = line.partition("=")
+                if key in ("DP", "VIDEO-OUT") and value in ("0", "1"):
+                    states[key] = int(value)
+            extcon.append({"name": name, "driver": "drm-dp",
+                           "dp": states.get("DP"), "video_out": states.get("VIDEO-OUT")})
+        return {"status": "available" if cards or connectors else "unavailable",
+                "cards": cards, "connectors": connectors, "dp_extcon": extcon,
+                "scanout_test": "not_run"}
+
+    def accelerators(self):
+        gpu_names = self.entries("/dev/dri", r"renderD[0-9]+")
+        gpu = [self.device("/dev/dri/" + name) for name in gpu_names]
+        npu = self.device("/dev/vipcore")
+        return ({"status": "available" if gpu else "unavailable", "devices": gpu,
+                 "renderer_test": "not_run"},
+                {"status": "available" if npu["present"] else "unavailable",
+                 "devices": [npu], "inference_test": "not_run"})
+
+    def root_filesystem(self):
+        unavailable = {"status": "unavailable", "source": None, "filesystem": None,
+                       "mountpoint": "/", "total_bytes": None, "available_bytes": None,
+                       "used_percent": None}
+        if not self.live:
+            return unavailable
+        data = self.command_json(["findmnt", "--json", "--target", "/", "--output",
+                                  "SOURCE,FSTYPE,TARGET"])
+        try:
+            mount = data["filesystems"][0]
+            if mount.get("target") != "/":
+                return unavailable
+            result = dict(unavailable, status="available", source=mount.get("source"),
+                          filesystem=mount.get("fstype"))
+        except (TypeError, KeyError, IndexError, AttributeError):
+            return unavailable
+        try:
+            usage = os.statvfs("/")
+            total = usage.f_blocks * usage.f_frsize
+            used = (usage.f_blocks - usage.f_bfree) * usage.f_frsize
+            available = usage.f_bavail * usage.f_frsize
+            result.update(total_bytes=total, available_bytes=available,
+                          used_percent=round(100 * used / (used + available), 1)
+                          if used + available else None)
+        except OSError:
+            pass
+        return result
+
+    def network(self):
+        addresses = {}
+        data = self.command_json(["ip", "-json", "-4", "address", "show"])
+        if isinstance(data, list):
+            for interface in data:
+                if not isinstance(interface, dict):
+                    continue
+                ipv4 = []
+                address_info = interface.get("addr_info", [])
+                if not isinstance(address_info, list):
+                    address_info = []
+                for address in address_info:
+                    try:
+                        if address.get("family") == "inet":
+                            host = ipaddress.IPv4Address(address["local"])
+                            prefix = int(address["prefixlen"])
+                            if 0 <= prefix <= 32:
+                                ipv4.append(str(host) + "/" + str(prefix))
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        continue
+                addresses[interface.get("ifname")] = ipv4
+        interfaces = []
+        for name in self.entries("/sys/class/net", r"[A-Za-z0-9_.:@-]+"):
+            interfaces.append({"name": name,
+                               "operstate": self.text("/sys/class/net/" + name + "/operstate"),
+                               "ipv4": addresses.get(name)})
+        return {"status": "available" if interfaces else "unavailable", "interfaces": interfaces}
+
+    def emmc(self):
+        cards = []
+        for name in self.entries("/sys/class/block", r"mmcblk[0-9]+"):
+            base = "/sys/class/block/" + name + "/device"
+            if self.text(base + "/type") != "MMC":
+                continue
+            life_time = self.text(base + "/life_time")
+            try:
+                values = [int(value, 16) for value in life_time.split()]
+                if len(values) != 2:
+                    values = None
+            except (AttributeError, ValueError):
+                values = None
+            cards.append({"device": "/dev/" + name,
+                          "pre_eol_info": self.integer(base + "/pre_eol_info"),
+                          "life_time": values})
+        return {"status": "available" if cards else "unavailable", "cards": cards}
+
+    def collect(self):
+        gpu, npu = self.accelerators()
+        report = {"schema_version": 1, "mode": "live" if self.live else "fixture",
+                  "cpu": self.cpu(), "thermal": self.thermal(), "display": self.display(),
+                  "gpu": gpu, "npu": npu, "root_filesystem": self.root_filesystem(),
+                  "network": self.network(), "emmc": self.emmc()}
+        report["warnings"] = warnings(report)
+        return report
+
+
+def warnings(report):
+    result = []
+
+    def add(code, message):
+        result.append({"code": code, "message": message})
+
+    for card in report["emmc"]["cards"]:
+        if card["pre_eol_info"] == 3:
+            add("emmc_pre_eol_urgent", card["device"] +
+                " pre_eol_info=0x03 (urgent): back up data and verify storage health.")
+        elif card["pre_eol_info"] == 2:
+            add("emmc_pre_eol_warning", card["device"] + " pre_eol_info=0x02 (warning).")
+        if card["life_time"] and any(value == 11 for value in card["life_time"]):
+            add("emmc_lifetime_exceeded", card["device"] + " reports a lifetime estimate beyond its limit.")
+    for cooling in report["thermal"]["cooling"]:
+        if "cpufreq" in (cooling["type"] or "").lower() and (cooling["current_state"] or 0) > 0:
+            add("cpu_thermal_throttling", cooling["name"] +
+                " has active CPU thermal cooling (state " + str(cooling["current_state"]) + ").")
+    for policy in report["cpu"]["policies"]:
+        maximum, hardware = policy["maximum_khz"], policy["hardware_maximum_khz"]
+        if maximum is not None and hardware is not None and maximum < hardware:
+            add("cpu_maximum_limited", policy["name"] +
+                " maximum is below hardware maximum (policy or thermal cap; not an idle-frequency diagnosis).")
+    connected_dp = any("-DP-" in connector["name"] and connector["status"] == "connected"
+                       for connector in report["display"]["connectors"])
+    outputs = report["display"]["dp_extcon"]
+    if connected_dp and not any(output["video_out"] == 1 for output in outputs):
+        add("dp_video_out_unconfirmed", "DP is connected but VIDEO-OUT is inactive or unavailable; "
+            "successful scanout is not confirmed.")
+    return result
+
+
+def brief(report):
+    def shown(value):
+        return "unavailable" if value is None else str(value)
+
+    def mhz(value):
+        return "?" if value is None else "%g" % (value / 1000)
+
+    policies = ["%s %s/%sMHz %s" % (p["name"], mhz(p["current_khz"]),
+                                         mhz(p["maximum_khz"]), shown(p["governor"]))
+                for p in report["cpu"]["policies"]]
+    temperatures = ["%s %sC" % (z["type"] or z["name"],
+                                    "?" if z["temperature_millicelsius"] is None
+                                    else "%g" % (z["temperature_millicelsius"] / 1000))
+                    for z in report["thermal"]["zones"]]
+    displays = ["%s %s EDID=%sB modes=%s" %
+                (c["name"], shown(c["status"]), shown(c["edid_bytes"]),
+                 "unavailable" if c["modes"] is None else len(c["modes"]))
+                for c in report["display"]["connectors"]]
+    video_out = ",".join(shown(e["video_out"]) for e in report["display"]["dp_extcon"])
+    root = report["root_filesystem"]
+    root_line = "unavailable"
+    if root["status"] == "available":
+        free = root["available_bytes"]
+        root_line = "%s %s free=%s" % (shown(root["source"]), shown(root["filesystem"]),
+                                       "unavailable" if free is None else "%.1fGiB" % (free / 2**30))
+    interfaces = ["%s %s %s" % (i["name"], shown(i["operstate"]),
+                                     "IPv4=unavailable" if i["ipv4"] is None
+                                     else ",".join(i["ipv4"]) or "IPv4=none")
+                  for i in report["network"]["interfaces"] if i["name"] != "lo"]
+    cards = ["%s pre-EOL=%s life=%s" %
+             (c["device"], "unavailable" if c["pre_eol_info"] is None
+              else "0x%02x" % c["pre_eol_info"],
+              "unavailable" if c["life_time"] is None else "/".join("0x%02x" % v for v in c["life_time"]))
+             for c in report["emmc"]["cards"]]
+    lines = ["A7S health (read-only; device presence is not a functional test)",
+             "CPU: " + ("; ".join(policies[:6]) or "unavailable") +
+             " | Temp: " + (", ".join(temperatures[:8]) or "unavailable"),
+             "GPU: %s (rendering untested) | NPU: %s (inference untested)" %
+             (report["gpu"]["status"], report["npu"]["status"]),
+             "Display: " + ("; ".join(displays[:6]) or "unavailable") +
+             " VIDEO-OUT=" + (video_out or "unavailable") + " (scanout untested)",
+             "Root: " + root_line + " | Network: " + ("; ".join(interfaces[:6]) or "unavailable"),
+             "eMMC: " + ("; ".join(cards) or "unavailable")]
+    lines.extend("WARN: " + item["message"] for item in report["warnings"])
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path,
+                        help="read a fixture filesystem; disables all live subprocess probes")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="print machine-readable JSON")
+    output.add_argument("--brief", action="store_true", help="print the default concise inventory")
+    args = parser.parse_args(argv)
+    report = Probe(args.root).collect()
+    print(json.dumps(report, sort_keys=True, indent=2) if args.json else brief(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

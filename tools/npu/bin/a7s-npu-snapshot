@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Read-only A7S NPU snapshot; redirect stdout to keep the report.
+
+Usage: sudo python3 a7s-npu-snapshot [--no-registers]
+Only SYSCTRL and CCU registers are read. No NPU core, PCK, secure registers
+or interrupt ACK access; no inference, module reload or hardware writes.
+"""
+
+import argparse
+import datetime
+import glob
+import hashlib
+import mmap
+import os
+import struct
+import subprocess
+
+REGISTERS = (
+    (0x03000008, "SRAM_CTRL_REG2 (bit1: vendor clears for NPU)"),
+    (0x020022A0, "PLL_NPU"),
+    (0x02002B00, "NPU_CLK (gate31)"),
+    (0x02002B04, "NPU_BGR (SRAM19/AHB18/AXI17/core16 deassert; gate0)"),
+    (0x020025C0, "AHB_GATE (NPU bit6)"),
+    (0x020025E0, "MBUS_GATE (NPU bit18)"),
+)
+
+
+def read_text(path):
+    try:
+        with open(path, errors="replace") as handle:
+            return handle.read().strip()
+    except OSError as exc:
+        return "(unavailable: %s)" % exc
+
+
+def print_hash(path):
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        print("%s  %s" % (digest.hexdigest(), path))
+    except OSError as exc:
+        print("%s: %s" % (path, exc))
+
+
+def dump_registers():
+    print("\n=== SYSCTRL / CCU (read-only) ===")
+    try:
+        fd = os.open("/dev/mem", os.O_RDONLY | os.O_SYNC)
+    except OSError as exc:
+        print("/dev/mem: %s" % exc)
+        return
+    try:
+        for address, label in REGISTERS:
+            base = address & ~(mmap.PAGESIZE - 1)
+            try:
+                with mmap.mmap(fd, mmap.PAGESIZE, flags=mmap.MAP_SHARED,
+                               prot=mmap.PROT_READ, offset=base) as window:
+                    value = struct.unpack_from("<I", window, address - base)[0]
+                print("0x%08x = 0x%08x  %s" % (address, value, label))
+            except (OSError, ValueError, struct.error) as exc:
+                print("0x%08x: %s" % (address, exc))
+    finally:
+        os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-registers", action="store_true",
+                        help="skip /dev/mem (also suitable for host checks)")
+    args = parser.parse_args()
+    print("A7S NPU read-only snapshot: %s" %
+          datetime.datetime.now(datetime.timezone.utc).isoformat())
+    print("uname: %s" % " ".join(os.uname()))
+    for label, path in (
+        ("cmdline", "/proc/cmdline"),
+        ("vipcore version", "/sys/module/vipcore/version"),
+        ("vipcore srcversion", "/sys/module/vipcore/srcversion"),
+        ("vipcore taint", "/sys/module/vipcore/taint"),
+    ):
+        print("%s: %s" % (label, read_text(path)))
+
+    print("\n=== SHA256 (installed files; verify loaded module via srcversion) ===")
+    try:
+        result = subprocess.run(["modinfo", "-n", "vipcore"], text=True,
+                                capture_output=True, timeout=10)
+        if result.returncode == 0:
+            print_hash(result.stdout.strip())
+        else:
+            print("modinfo: %s" % result.stderr.strip())
+    except (OSError, subprocess.SubprocessError) as exc:
+        print("modinfo: %s" % exc)
+    for pattern in (
+        "/usr/local/bin/vpm_run", "/usr/lib/a7s-npu/*.so",
+        "/usr/lib/a7s-npu-sets/*/*.so", "/usr/lib/a7s-npu/mod/*.ko",
+        "/usr/share/a7s-npu/*.nb", "/usr/share/a7s-npu/models/*.nb",
+    ):
+        paths = sorted(glob.glob(pattern))
+        if not paths:
+            print("%s: not found" % pattern)
+        for path in paths:
+            print_hash(path)
+
+    print("\n=== vipcore IRQ counts ===")
+    interrupts = read_text("/proc/interrupts")
+    if interrupts.startswith("(unavailable:"):
+        print(interrupts)
+    else:
+        print("\n".join(line for line in interrupts.splitlines()
+                        if "vipcore" in line.lower()) or "(vipcore IRQ not found)")
+    if args.no_registers:
+        print("\nSYSCTRL / CCU skipped (--no-registers)")
+    else:
+        dump_registers()
+
+
+if __name__ == "__main__":
+    main()
