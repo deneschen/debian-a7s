@@ -244,4 +244,16 @@ for expected_line in \
 	fi
 done
 
+# A hung system must reset itself instead of waiting for someone to pull the
+# power.  sunxi-wdt accepts at most 16 s, so the runtime value has to be set
+# here; systemd's compiled-in default leaves the watchdog disarmed.
+watchdog_conf=$(debugfs -R \
+	'cat /etc/systemd/system.conf.d/10-a7s-watchdog.conf' "$IMAGE" 2>/dev/null)
+for expected_line in 'RuntimeWatchdogSec=15s' 'RebootWatchdogSec=0'; do
+	if ! grep -Fxq "$expected_line" <<<"$watchdog_conf"; then
+		echo "missing watchdog directive in image: $expected_line" >&2
+		exit 1
+	fi
+done
+
 echo "rootfs image metadata checks passed: $IMAGE"
