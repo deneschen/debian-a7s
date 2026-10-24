@@ -43,3 +43,11 @@ After login:
   apt update        # needs Ethernet/DHCP
 
 Do not apt-install linux-image-*. Use this tree's kernel only.
+
+Power: use a supply that holds up under an 8-core load.  With an
+undersized adapter the board cut out silently, in seconds, under
+`stress-ng --vm 8`, and also once while idle.  The same software on
+another supply passed every run.  No kernel message precedes that kind
+of drop and no watchdog can recover it, because the SoC loses power.
+If the board dies without a log line, replace the supply and the cable
+before looking for a software fault.
