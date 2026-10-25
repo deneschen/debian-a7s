@@ -119,10 +119,20 @@ check_path /usr/share/doc/a7s-gpu/kmscube-COPYING
 check_path /usr/share/doc/a7s-gpu/kmscube-manifest.json
 check_metadata /usr/local/bin/a7s-health 0755 0 0
 check_metadata /usr/local/bin/a7s-verify 0755 0 0
+check_metadata /usr/local/sbin/a7s-flash 0755 0 0
+check_metadata /usr/local/sbin/a7s-health-history 0755 0 0
+check_metadata /usr/local/sbin/a7s-backup 0755 0 0
+check_metadata /usr/lib/systemd/system/a7s-health-history.service 0644 0 0
+check_metadata /usr/lib/systemd/system/a7s-health-history.timer 0644 0 0
+check_path /etc/systemd/system/timers.target.wants/a7s-health-history.timer
 check_metadata /usr/local/bin/a7s-boot-splash 0755 0 0
 check_metadata /usr/lib/systemd/system/a7s-boot-splash.service 0644 0 0
 check_metadata /etc/udev/rules.d/90-a7s-boot-splash.rules 0644 0 0
 check_metadata /usr/lib/systemd/system-shutdown/a7s-boot-splash-shutdown 0755 0 0
+check_path /etc/systemd/system/multi-user.target.wants/a7s-boot-splash.service
+check_path /etc/systemd/system/timers.target.wants/a7s-health-history.timer
+check_path /usr/share/doc/a7s-experience/README-flash.md
+check_path /usr/share/doc/a7s-experience/README-health-backup.md
 check_metadata /usr/bin/aplay 0755 0 0
 check_metadata /usr/bin/lsusb 0755 0 0
 check_metadata /usr/bin/lspci 0755 0 0
@@ -140,14 +150,13 @@ splash_service=$(debugfs -R \
   'cat /usr/lib/systemd/system/a7s-boot-splash.service' "$IMAGE" 2>/dev/null)
 for expected_line in \
   'DefaultDependencies=no' \
-  'ExecStart=/usr/local/bin/a7s-boot-splash --boot' \
-  'ConditionPathExists=/dev/fb0'; do
+  'ExecStart=/usr/local/bin/a7s-boot-splash --watch'; do
   if ! grep -Fxq "$expected_line" <<<"$splash_service"; then
     echo "missing boot-splash service directive: $expected_line" >&2
     exit 1
   fi
 done
-if grep -Eq '^(WantedBy|Before)=.*(basic|multi-user)\.target' \
+if grep -Eq '^Before=.*(basic|multi-user)\.target' \
     <<<"$splash_service"; then
   echo 'boot-splash must not block a boot target' >&2
   exit 1
@@ -159,6 +168,24 @@ if ! grep -Fq 'KERNEL=="fb0"' <<<"$splash_rules" ||
     ! grep -Fq 'ENV{SYSTEMD_WANTS}+="a7s-boot-splash.service"' \
       <<<"$splash_rules"; then
   echo 'missing fb0 -> boot-splash udev trigger' >&2
+  exit 1
+fi
+
+splash_link=$(debugfs -R \
+  'stat /etc/systemd/system/multi-user.target.wants/a7s-boot-splash.service' \
+  "$IMAGE" 2>&1)
+if ! grep -Fq '/usr/lib/systemd/system/a7s-boot-splash.service' \
+    <<<"$splash_link"; then
+  echo 'display watcher is not enabled in the new image' >&2
+  exit 1
+fi
+
+history_timer_link=$(debugfs -R \
+  'stat /etc/systemd/system/timers.target.wants/a7s-health-history.timer' \
+  "$IMAGE" 2>&1)
+if ! grep -Fq '/usr/lib/systemd/system/a7s-health-history.timer' \
+    <<<"$history_timer_link"; then
+  echo 'health history timer is not enabled in the new image' >&2
   exit 1
 fi
 
@@ -179,7 +206,8 @@ fi
 # A staging tree reused after a boot must not silently skip a new board's setup
 # or carry provisioning credentials into the published image.
 for unexpected in /var/lib/a7s-firstboot/state.json /etc/a7s/firstboot.disabled \
-    /etc/a7s/firstboot.json /extlinux/a7s-firstboot.json; do
+    /etc/a7s/firstboot.json /extlinux/a7s-firstboot.json \
+    /var/lib/a7s-health/history.jsonl /var/lib/a7s-health/.lock; do
     if ! grep -q 'File not found' <<<"$(debugfs -R "stat $unexpected" "$IMAGE" 2>&1)"; then
         echo "unexpected first-boot state or provisioning input in release image: $unexpected" >&2
         exit 1

@@ -8,3 +8,5 @@
 /boot-seed-32M.img
 /archive-*/
 /reports/
+__pycache__/
+*.pyc

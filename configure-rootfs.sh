@@ -169,6 +169,15 @@ install -m 644 "$WORKDIR/tools/system/a7s-firstboot.service" "$R/usr/lib/systemd
 ln -sfn /usr/lib/systemd/system/a7s-firstboot.service \
   "$R/etc/systemd/system/multi-user.target.wants/a7s-firstboot.service"
 install -m 755 "$WORKDIR/tools/system/a7s-health" "$R/usr/local/bin/"
+install -m 755 "$WORKDIR/tools/system/a7s-flash" \
+  "$WORKDIR/tools/system/a7s-health-history" \
+  "$WORKDIR/tools/system/a7s-backup" "$R/usr/local/sbin/"
+install -m 644 "$WORKDIR/tools/system/a7s-health-history.service" \
+  "$WORKDIR/tools/system/a7s-health-history.timer" \
+  "$R/usr/lib/systemd/system/"
+install -d "$R/etc/systemd/system/timers.target.wants"
+ln -sfn /usr/lib/systemd/system/a7s-health-history.timer \
+  "$R/etc/systemd/system/timers.target.wants/a7s-health-history.timer"
 # Closed-loop board acceptance check (see tools/a7s-verify.sh).
 install -m 755 "$WORKDIR/tools/a7s-verify.sh" "$R/usr/local/bin/a7s-verify"
 
@@ -192,6 +201,8 @@ aarch64-linux-gnu-gcc -static -O2 -s -Wall -Wextra -Werror -std=gnu11 \
 chmod 755 "$R/usr/local/bin/a7s-boot-splash"
 install -m 644 "$WORKDIR/tools/system/a7s-boot-splash.service" \
   "$R/usr/lib/systemd/system/a7s-boot-splash.service"
+ln -sfn /usr/lib/systemd/system/a7s-boot-splash.service \
+  "$R/etc/systemd/system/multi-user.target.wants/a7s-boot-splash.service"
 install -m 644 "$WORKDIR/tools/system/a7s-boot-splash.rules" \
   "$R/etc/udev/rules.d/90-a7s-boot-splash.rules"
 install -m 755 "$WORKDIR/tools/system/a7s-boot-splash-shutdown" \
@@ -288,6 +299,8 @@ install -m 755 "$GPU_TEST_BUILD/a7s-gpu-native-smoke" "$R/opt/a7s-gpu/"
 ln -sfn /opt/a7s-gpu/a7s-gpu-native-smoke "$R/usr/local/bin/a7s-gpu-native-smoke"
 install -d "$R/usr/share/doc/a7s-experience"
 install -m 644 "$WORKDIR/tools/system/README-firstboot.md" \
+  "$WORKDIR/tools/system/README-flash.md" \
+  "$WORKDIR/tools/system/README-health-backup.md" \
   "$WORKDIR/tools/gpu/README-native.md" "$WORKDIR/tools/gpu/README-kmscube.md" \
   "$R/usr/share/doc/a7s-experience/"
 rm -rf "$GPU_TEST_BUILD"
