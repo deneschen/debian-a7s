@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Record and inspect A7S eMMC health history."""
+
+import argparse
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+
+SCHEMA_VERSION = 1
+EMMC_CONTROLLER = "4022000"
+DEFAULT_STATE_DIR = Path("/var/lib/a7s-health")
+HISTORY_NAME = "history.jsonl"
+LOCK_NAME = ".lock"
+MAX_SAMPLES = 400
+MAX_BYTES = 512 * 1024
+DEDUP_SECONDS = 20 * 60 * 60
+MMC_ERROR = re.compile(
+    r"(?:mmc[0-9]+:|mmcblk[0-9]+|sunxi[-_]mmc).*"
+    r"(?:error|timeout|CRC|SBE|DCE|I/O)",
+    re.IGNORECASE,
+)
+EXT4_ERROR = re.compile(
+    r"(?:EXT4-fs error|EXT4-fs .*I/O error|ext4.*corrupt)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class HealthSample:
+    schema: int
+    timestamp: str
+    boot_id: str
+    device: str
+    controller: str | None
+    boot_medium: str | None
+    cid: str | None
+    capacity_bytes: int | None
+    pre_eol_info: int | None
+    life_time: tuple[int, int] | None
+    mmc_error_count: int | None
+    ext4_error_count: int | None
+
+    def identity(self):
+        return (
+            self.device,
+            self.pre_eol_info,
+            self.life_time,
+            self.mmc_error_count,
+            self.ext4_error_count,
+            self.boot_medium,
+        )
+
+    def serializable(self):
+        data = asdict(self)
+        data["life_time"] = list(self.life_time) if self.life_time else None
+        return data
+
+
+@dataclass
+class RecordResult:
+    added: list
+    alerts: list
+    status: str
+    message: str
+
+
+class Probe:
+    def __init__(self, root=None, command_runner=None):
+        self.live = root is None
+        self.root = Path(root if root is not None else "/").resolve()
+        self.command_runner = command_runner or self._run
+        self.log_available = True
+
+    def _run(self, arguments):
+        try:
+            result = subprocess.run(
+                arguments,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout if result.returncode == 0 else None
+
+    def path(self, name):
+        path = self.root / name.lstrip("/")
+        try:
+            if not path.resolve().is_relative_to(self.root):
+                return None
+        except (OSError, RuntimeError):
+            return None
+        return path
+
+    def text(self, name):
+        path = self.path(name)
+        if path is None:
+            return None
+        try:
+            return path.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return None
+
+    def integer(self, name):
+        value = self.text(name)
+        try:
+            return int(value, 16 if value.lower().startswith("0x") else 10)
+        except (AttributeError, TypeError, ValueError):
+            return None
+
+    def entries(self, name, pattern):
+        path = self.path(name)
+        if path is None:
+            return []
+        try:
+            return sorted(
+                (item.name for item in path.iterdir()
+                 if re.fullmatch(pattern, item.name)),
+                key=lambda item: (len(item), item),
+            )
+        except OSError:
+            return []
+
+    def resolved_controller(self, name):
+        path = self.path("/sys/class/block/" + name + "/device")
+        if path is None:
+            return None
+        try:
+            resolved = str(path.resolve())
+        except (OSError, RuntimeError):
+            return None
+        match = re.search(r"/([0-9a-f]+)\.(?:sdmmc|mmc)(?:/|$)", resolved)
+        return match.group(1) if match else None
+
+    def root_source(self):
+        mounts = self.path("/proc/self/mounts")
+        if mounts is None:
+            return None
+        try:
+            lines = mounts.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return None
+        for line in lines:
+            fields = line.split()
+            if len(fields) >= 2 and fields[1] == "/":
+                if fields[0] == "/dev/root" and self.live:
+                    try:
+                        device = os.stat("/").st_dev
+                        sys_device = Path("/sys/dev/block") / (
+                            str(os.major(device)) + ":" + str(os.minor(device))
+                        )
+                        return "/dev/" + sys_device.resolve().name
+                    except OSError:
+                        return None
+                return fields[0]
+        return None
+
+    def kernel_log(self):
+        if not self.live:
+            self.log_available = True
+            return ""
+        log = self.command_runner(["dmesg"])
+        self.log_available = log is not None
+        return log
+
+    def error_counts(self):
+        log = self.kernel_log()
+        self.log_available = log is not None
+        if log is None:
+            return None, None
+        return (
+            sum(1 for line in log.splitlines() if MMC_ERROR.search(line)),
+            sum(1 for line in log.splitlines() if EXT4_ERROR.search(line)),
+        )
+
+    def cards(self):
+        root_source = self.root_source()
+        root_device = None
+        if root_source and root_source.startswith("/dev/"):
+            match = re.match(r"^(mmcblk[0-9]+)(?:p[0-9]+)?$",
+                             Path(root_source).name)
+            root_device = match.group(1) if match else None
+        mmc_errors, ext4_errors = self.error_counts()
+        result = []
+        boot_id = self.text("/proc/sys/kernel/random/boot_id") or "unknown"
+        boot_type = (
+            self.text("/sys/class/block/" + root_device + "/device/type")
+            if root_device else None
+        )
+        for name in self.entries("/sys/class/block", r"mmcblk[0-9]+"):
+            base = "/sys/class/block/" + name
+            if self.text(base + "/device/type") != "MMC":
+                continue
+            controller = self.resolved_controller(name)
+            if controller != EMMC_CONTROLLER:
+                continue
+            life_text = self.text(base + "/device/life_time")
+            try:
+                life_time = tuple(int(value, 16) for value in life_text.split())
+                if len(life_time) != 2:
+                    life_time = None
+            except (AttributeError, ValueError):
+                life_time = None
+            sectors = self.integer(base + "/size")
+            result.append({
+                "boot_id": boot_id,
+                "device": "/dev/" + name,
+                "controller": controller,
+                "boot_medium": (
+                    "eMMC" if root_device == name else
+                    "SD" if boot_type == "SD" else None
+                ),
+                "cid": self.text(base + "/device/cid"),
+                "capacity_bytes": sectors * 512 if sectors is not None else None,
+                "pre_eol_info": self.integer(base + "/device/pre_eol_info"),
+                "life_time": life_time,
+                "mmc_error_count": mmc_errors,
+                "ext4_error_count": ext4_errors,
+            })
+        return result
+
+
+def parse_sample(data):
+    timestamp = datetime.fromisoformat(data["timestamp"].replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        raise ValueError("timestamp has no timezone")
+    life_time = data.get("life_time")
+    if life_time is not None:
+        life_time = tuple(int(value) for value in life_time)
+        if len(life_time) != 2:
+            raise ValueError("life_time does not have two values")
+    return HealthSample(
+        schema=int(data["schema"]),
+        timestamp=timestamp.astimezone(timezone.utc).isoformat(),
+        boot_id=str(data["boot_id"]),
+        device=str(data["device"]),
+        controller=data.get("controller"),
+        boot_medium=data.get("boot_medium"),
+        cid=data.get("cid"),
+        capacity_bytes=(
+            int(data["capacity_bytes"])
+            if data.get("capacity_bytes") is not None else None
+        ),
+        pre_eol_info=(
+            int(data["pre_eol_info"])
+            if data.get("pre_eol_info") is not None else None
+        ),
+        life_time=life_time,
+        mmc_error_count=(
+            int(data["mmc_error_count"])
+            if data.get("mmc_error_count") is not None else None
+        ),
+        ext4_error_count=(
+            int(data["ext4_error_count"])
+            if data.get("ext4_error_count") is not None else None
+        ),
+    )
+
+
+def load_history(path):
+    if not path.exists():
+        return []
+    samples = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as error:
+        raise RuntimeError("cannot read history: " + str(error)) from error
+    for number, line in enumerate(lines, 1):
+        try:
+            data = json.loads(line)
+            if data.get("schema") != SCHEMA_VERSION:
+                continue
+            samples.append(parse_sample(data))
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+            raise RuntimeError(
+                "invalid history record at line " + str(number) + ": " + str(error)
+            ) from error
+    return samples
+
+
+def write_history(path, samples):
+    samples = samples[-MAX_SAMPLES:]
+    payload = "".join(
+        json.dumps(sample.serializable(), sort_keys=True, separators=(",", ":")) + "\n"
+        for sample in samples
+    ).encode()
+    if len(payload) > MAX_BYTES:
+        payload = b""
+        for sample in reversed(samples):
+            line = (
+                json.dumps(sample.serializable(), sort_keys=True, separators=(",", ":"))
+                + "\n"
+            ).encode()
+            if len(line) + len(payload) > MAX_BYTES:
+                break
+            payload = line + payload
+
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=".history-", dir=path.parent)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except Exception:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def same_recent_boot(previous, sample, now):
+    if previous is None or previous.boot_id != sample.boot_id:
+        return False
+    previous_time = datetime.fromisoformat(previous.timestamp)
+    age = (now - previous_time).total_seconds()
+    return 0 <= age < DEDUP_SECONDS and previous.identity() == sample.identity()
+
+
+def changed_fields(previous, sample):
+    if previous is None:
+        return ["initial sample"]
+    names = ("boot_medium", "pre_eol_info", "life_time")
+    result = [
+        name for name in names
+        if getattr(previous, name) != getattr(sample, name)
+    ]
+    for name in ("mmc_error_count", "ext4_error_count"):
+        current = getattr(sample, name)
+        if current is None:
+            if getattr(previous, name) is not None:
+                result.append(name + "_unavailable")
+            continue
+        old = getattr(previous, name) if previous.boot_id == sample.boot_id else 0
+        if old is not None and current > old:
+            result.append(name)
+    return result
+
+
+def mnemonic(data):
+    result = []
+    for field in ("device", "controller", "boot_medium", "cid", "capacity_bytes"):
+        result.append(field + "=" + str(data.get(field)))
+    for field in ("pre_eol_info", "life_time", "mmc_error_count", "ext4_error_count"):
+        result.append(field + "=" + str(data.get(field)))
+    return " ".join(result)
+
+
+def record(state_dir, probe, now=None):
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    state_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    history = state_dir / HISTORY_NAME
+    lock_path = state_dir / LOCK_NAME
+    with lock_path.open("a+", encoding="utf-8") as lock:
+        os.fchmod(lock.fileno(), 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        samples = load_history(history)
+        added = []
+        alerts = []
+        cards = probe.cards()
+        if not cards:
+            previous = samples[-1] if samples else None
+            message = "eMMC health is unavailable"
+            if previous is not None:
+                message += "; previously recorded " + previous.device + " is missing"
+            return RecordResult([], [], "unavailable", message)
+        for card in cards:
+            data = dict(card)
+            data.update(schema=SCHEMA_VERSION,
+                        timestamp=now.isoformat().replace("+00:00", "Z"))
+            sample = parse_sample(data)
+            key = sample.cid or sample.device
+            previous = next(
+                (item for item in reversed(samples)
+                 if (item.cid or item.device) == key),
+                None,
+            )
+            if same_recent_boot(previous, sample, now):
+                continue
+            changes = changed_fields(previous, sample)
+            if not probe.log_available:
+                changes.append("kernel_log_unavailable")
+            if changes:
+                alerts.append((sample, changes))
+            samples.append(sample)
+            added.append(sample)
+        if added:
+            write_history(history, samples)
+    status = "collected" if added else "unchanged"
+    message = ""
+    if not probe.log_available:
+        status = "degraded"
+        message = "kernel log is unavailable; error counts were stored as unknown"
+    return RecordResult(added, alerts, status, message)
+
+
+def show(state_dir, limit=None):
+    samples = load_history(state_dir / HISTORY_NAME)
+    if limit is not None:
+        samples = samples[-limit:]
+    for sample in samples:
+        print(json.dumps(sample.serializable(), sort_keys=True))
+    return 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    collect_parser = subparsers.add_parser("collect")
+    collect_parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    collect_parser.add_argument("--root", type=Path,
+                                help="read a fixture filesystem instead of /")
+    show_parser = subparsers.add_parser("show")
+    show_parser.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
+    show_parser.add_argument("--limit", type=int, default=20)
+    args = parser.parse_args(argv)
+
+    if args.command == "show":
+        return show(args.state_dir, args.limit)
+
+    probe = Probe(args.root)
+    result = record(args.state_dir, probe)
+    if result.status == "unavailable":
+        print("ERROR: " + result.message)
+        return 1
+    if not result.added and not result.alerts:
+        print("no new eMMC health sample")
+        return 1 if result.status == "degraded" else 0
+    for sample in result.added:
+        print("recorded " + mnemonic(sample.serializable()))
+    for sample, fields in result.alerts:
+        print("HEALTH CHANGE device=" + sample.device + " fields=" +
+              ",".join(fields))
+    if result.status == "degraded":
+        print("ERROR: " + result.message)
+        return 1
+    return 0 if result.added else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

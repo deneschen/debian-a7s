@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+"""Create and safely restore a bounded A7S configuration backup."""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import sys
+import tarfile
+import tempfile
+
+
+SCHEMA_VERSION = 1
+MANIFEST_NAME = "_a7s-backup/manifest.json"
+SOURCE_ROOTS = (
+    "home/debian",
+    "etc/a7s",
+    "etc/network/interfaces",
+    "etc/network/interfaces.d",
+    "etc/wpa_supplicant/wpa_supplicant-wlan0.conf",
+    "etc/NetworkManager/system-connections",
+    "etc/hostname",
+    "etc/hosts",
+    "etc/systemd/network",
+    "etc/ssh/sshd_config",
+)
+
+
+class BackupError(Exception):
+    pass
+
+
+def open_regular(path, root=None):
+    if root is None:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    else:
+        parts = path.relative_to(root).parts
+        parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                child = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=parent,
+                )
+                os.close(parent)
+                parent = child
+            descriptor = os.open(
+                parts[-1],
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=parent,
+            )
+        finally:
+            os.close(parent)
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise BackupError("source is not a regular file: " + str(path))
+    return os.fdopen(descriptor, "rb")
+
+
+def digest_file(path, limit=None, root=None):
+    digest = hashlib.sha256()
+    count = 0
+    with open_regular(path, root) as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            if limit is not None and count + len(chunk) > limit:
+                raise BackupError("file grew while it was read: " + str(path))
+            digest.update(chunk)
+            count += len(chunk)
+    return digest.hexdigest(), count
+
+
+def archive_digest(path):
+    return digest_file(path)[0]
+
+
+def nearest_existing(path):
+    path = path.resolve()
+    while not path.exists():
+        if path.parent == path:
+            break
+        path = path.parent
+    return path
+
+
+def block_storage(major, minor, sys_dev=Path("/sys/dev/block")):
+    entry = sys_dev / (str(major) + ":" + str(minor))
+    try:
+        resolved = entry.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return {"fs:" + str(major) + ":" + str(minor)}
+
+    result = set()
+    pending = [resolved]
+    seen = set()
+    while pending:
+        node = pending.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        parts = node.parts
+        for index, part in enumerate(parts[:-1]):
+            if part == "block":
+                result.add("block:" + parts[index + 1])
+        slaves = node / "slaves"
+        try:
+            children = list(slaves.iterdir())
+        except OSError:
+            children = []
+        pending.extend(children)
+    if not result:
+        result.add("fs:" + str(major) + ":" + str(minor))
+    return result
+
+
+def storage_devices(path):
+    path = nearest_existing(Path(path))
+    number = os.stat(path).st_dev
+    return block_storage(os.major(number), os.minor(number))
+
+
+def same_storage(path, root="/"):
+    return storage_devices(path) == storage_devices(root)
+
+
+def path_inside(path, parent):
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def archive_path(relative):
+    relative = PurePosixPath(relative)
+    if relative.is_absolute() or ".." in relative.parts or not relative.parts:
+        raise BackupError("unsafe archive path: " + str(relative))
+    return PurePosixPath("root") / relative
+
+
+def source_paths(root):
+    for name in SOURCE_ROOTS:
+        yield root / name
+
+
+def collect_entries(root):
+    entries = []
+    omitted = []
+    seen = set()
+    for source in source_paths(root):
+        if not source.exists():
+            continue
+        if source.is_symlink():
+            omitted.append({"path": str(source), "reason": "symlink"})
+            continue
+        paths = [source]
+        if source.is_dir():
+            paths = [source] + sorted(source.rglob("*"))
+        for path in paths:
+            try:
+                relative = path.relative_to(root)
+            except ValueError:
+                omitted.append({"path": str(path), "reason": "outside root"})
+                continue
+            if not relative.parts or path == root:
+                continue
+            member = archive_path(relative.as_posix())
+            if member in seen:
+                continue
+            seen.add(member)
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                omitted.append({"path": str(path), "reason": "symlink"})
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                entries.append({
+                    "path": str(member),
+                    "type": "dir",
+                    "mode": stat.S_IMODE(info.st_mode),
+                    "uid": info.st_uid,
+                    "gid": info.st_gid,
+                })
+            elif stat.S_ISREG(info.st_mode):
+                digest, size = digest_file(path, root=root)
+                entries.append({
+                    "path": str(member),
+                    "type": "file",
+                    "mode": stat.S_IMODE(info.st_mode),
+                    "uid": info.st_uid,
+                    "gid": info.st_gid,
+                    "size": size,
+                    "sha256": digest,
+                })
+            else:
+                omitted.append({"path": str(path), "reason": "special file"})
+    entries.sort(key=lambda item: item["path"])
+    return entries, omitted
+
+
+def add_member(archive, root, entry):
+    member = entry["path"]
+    info = tarfile.TarInfo(member)
+    source = root / Path(member).relative_to("root")
+    source_stat = source.lstat()
+    info.mode = entry["mode"]
+    info.uid = entry["uid"]
+    info.gid = entry["gid"]
+    if entry["type"] == "dir":
+        info.type = tarfile.DIRTYPE
+        info.size = 0
+        archive.addfile(info)
+        return
+    info.type = tarfile.REGTYPE
+    info.size = source_stat.st_size
+    if info.size != entry["size"]:
+        raise BackupError("file changed before archive: " + str(source))
+    with open_regular(source, root) as stream:
+        archive.addfile(info, stream)
+
+
+def create_backup(output, source_root="/", force=False, enforce_other_device=True):
+    root = Path(source_root).resolve()
+    output = Path(output).resolve()
+    if enforce_other_device and same_storage(output, root):
+        raise BackupError("backup destination uses the source storage device")
+    for source in source_paths(root):
+        if path_inside(output, source):
+            raise BackupError("backup output is inside a source path")
+    if output.exists() and not force:
+        raise BackupError("backup output already exists; use --force to replace it")
+    if not output.parent.exists():
+        raise BackupError("backup destination directory does not exist: " + str(output.parent))
+
+    entries, omitted = collect_entries(root)
+    manifest = {
+        "schema": SCHEMA_VERSION,
+        "source_root": str(root),
+        "entries": entries,
+        "omitted": omitted,
+    }
+    descriptor, temporary = tempfile.mkstemp(prefix=".a7s-backup-", dir=output.parent)
+    os.close(descriptor)
+    temporary = Path(temporary)
+    try:
+        with tarfile.open(temporary, "w:gz", compresslevel=6) as archive:
+            for entry in entries:
+                add_member(archive, root, entry)
+            payload = json.dumps(manifest, sort_keys=True, indent=2).encode("utf-8")
+            info = tarfile.TarInfo(MANIFEST_NAME)
+            info.mode = 0o600
+            info.uid = 0
+            info.gid = 0
+            info.uname = "root"
+            info.gname = "root"
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        inspect_archive(temporary)
+        os.chmod(temporary, 0o600)
+        with temporary.open("rb") as stream:
+            os.fsync(stream.fileno())
+        os.replace(temporary, output)
+        directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except Exception:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+    return archive_digest(output)
+
+
+def safe_member(member):
+    path = PurePosixPath(member.name)
+    if path.is_absolute() or ".." in path.parts or not path.parts:
+        raise BackupError("unsafe archive member: " + member.name)
+    if member.issym() or member.islnk() or member.isdev():
+        raise BackupError("unsupported archive member: " + member.name)
+    if not (member.isfile() or member.isdir()):
+        raise BackupError("unsupported archive member type: " + member.name)
+    return path
+
+
+def read_manifest(archive):
+    member = archive.getmember(MANIFEST_NAME)
+    if not member.isfile() or member.size > 4 * 1024 * 1024:
+        raise BackupError("invalid backup manifest")
+    stream = archive.extractfile(member)
+    if stream is None:
+        raise BackupError("cannot read backup manifest")
+    try:
+        manifest = json.load(stream)
+    except (TypeError, ValueError, json.JSONDecodeError) as error:
+        raise BackupError("invalid backup manifest JSON") from error
+    if not isinstance(manifest, dict):
+        raise BackupError("backup manifest is not an object")
+    if manifest.get("schema") != SCHEMA_VERSION:
+        raise BackupError("unsupported backup schema")
+    entries = manifest.get("entries")
+    if not isinstance(entries, list):
+        raise BackupError("backup manifest has no entries")
+    result = {}
+    for entry in entries:
+        try:
+            name = entry["path"]
+            kind = entry["type"]
+            path = PurePosixPath(name)
+        except (KeyError, TypeError, ValueError) as error:
+            raise BackupError("invalid manifest entry") from error
+        if (path.is_absolute() or ".." in path.parts or not path.parts or
+                name == MANIFEST_NAME or name in result):
+            raise BackupError("unsafe or duplicate manifest entry: " + str(name))
+        if kind not in ("file", "dir"):
+            raise BackupError("unsupported manifest entry type: " + str(kind))
+        if not isinstance(entry.get("mode"), int) or not 0 <= entry["mode"] <= 0o7777:
+            raise BackupError("invalid file mode: " + str(name))
+        for field in ("uid", "gid"):
+            if not isinstance(entry.get(field), int) or not 0 <= entry[field] < 2**32:
+                raise BackupError("invalid owner: " + str(name))
+        if kind == "file" and (
+            not isinstance(entry.get("size"), int) or entry["size"] < 0 or
+            not isinstance(entry.get("sha256"), str) or
+            len(entry["sha256"]) != 64
+        ):
+            raise BackupError("invalid file metadata: " + str(name))
+        result[name] = entry
+    return manifest, result
+
+
+def inspect_archive(archive_path):
+    archive_path = Path(archive_path).resolve()
+    before = archive_digest(archive_path)
+    seen = set()
+    with tarfile.open(archive_path, "r:gz") as archive:
+        if sum(member.name == MANIFEST_NAME for member in archive.getmembers()) != 1:
+            raise BackupError("archive must have exactly one manifest")
+        manifest, expected = read_manifest(archive)
+        for member in archive:
+            if member.name == MANIFEST_NAME:
+                continue
+            path = safe_member(member)
+            name = str(path)
+            if name not in expected:
+                raise BackupError("unlisted archive member: " + name)
+            if name in seen:
+                raise BackupError("duplicate archive member: " + name)
+            destination_path(Path("/"), name)
+            seen.add(name)
+            entry = expected[name]
+            if (member.isdir() and entry["type"] != "dir") or (
+                    member.isfile() and entry["type"] != "file"):
+                raise BackupError("type mismatch for " + name)
+            if member.isfile():
+                if member.size != entry["size"]:
+                    raise BackupError("size mismatch for " + name)
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise BackupError("cannot read " + name)
+                digest = hashlib.sha256()
+                count = 0
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+                    count += len(chunk)
+                if count != entry["size"] or digest.hexdigest() != entry["sha256"]:
+                    raise BackupError("hash mismatch for " + name)
+        missing = set(expected) - seen
+        if missing:
+            raise BackupError("archive is missing " + str(sorted(missing)[0]))
+    after = archive_digest(archive_path)
+    if before != after:
+        raise BackupError("archive changed while it was verified")
+    return manifest
+
+
+def member_parts(member):
+    relative = PurePosixPath(member)
+    if not relative.parts or relative.parts[0] != "root":
+        raise BackupError("unsafe archive member: " + member)
+    parts = relative.parts[1:]
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise BackupError("unsafe archive member: " + member)
+    return parts
+
+
+def destination_path(root, member):
+    parts = member_parts(member)
+    return root.joinpath(*parts)
+
+
+def open_directory(root_fd, parts, create, created):
+    descriptor = os.dup(root_fd)
+    prefix = []
+    try:
+        for part in parts:
+            prefix.append(part)
+            try:
+                child = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=descriptor,
+                )
+            except FileNotFoundError:
+                if not create:
+                    raise BackupError(
+                        "restore directory disappeared: " + "/".join(prefix)
+                    )
+                os.mkdir(part, 0o755, dir_fd=descriptor)
+                marker = (tuple(prefix), True)
+                if marker not in created:
+                    created.append(marker)
+                child = os.open(
+                    part,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=descriptor,
+                )
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except BackupError:
+        os.close(descriptor)
+        raise
+    except OSError as error:
+        os.close(descriptor)
+        raise BackupError(
+            "restore directory is not safe: " + "/".join(prefix)
+        ) from error
+
+
+def remove_created(root_fd, created):
+    for parts, is_directory in reversed(created):
+        try:
+            parent = open_directory(root_fd, parts[:-1], False, [])
+            try:
+                if is_directory:
+                    os.rmdir(parts[-1], dir_fd=parent)
+                else:
+                    os.unlink(parts[-1], dir_fd=parent)
+            finally:
+                os.close(parent)
+        except (BackupError, FileNotFoundError, NotADirectoryError, OSError):
+            pass
+
+
+def restore_backup(archive_path, destination, enforce_other_device=True):
+    destination = Path(destination).resolve()
+    if destination == Path("/"):
+        raise BackupError("restore destination cannot be /")
+    if enforce_other_device and same_storage(destination, "/"):
+        raise BackupError("restore destination uses the active root storage")
+    manifest = inspect_archive(archive_path)
+    if destination.exists():
+        if not destination.is_dir():
+            raise BackupError("restore destination is not a directory")
+    else:
+        destination.mkdir(parents=True)
+
+    root_fd = os.open(
+        destination,
+        os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+    )
+    created = []
+    directories = []
+    try:
+        if os.listdir(root_fd):
+            raise BackupError("restore destination must be empty")
+        with tarfile.open(archive_path, "r:gz") as archive:
+            expected = {entry["path"]: entry for entry in manifest["entries"]}
+            for member in archive:
+                if member.name == MANIFEST_NAME:
+                    continue
+                entry = expected[member.name]
+                parts = member_parts(member.name)
+                if member.isdir():
+                    descriptor = open_directory(root_fd, parts, True, created)
+                    os.close(descriptor)
+                    directories.append((tuple(parts), entry))
+                    continue
+                parent = open_directory(root_fd, parts[:-1], True, created)
+                descriptor = os.open(
+                    parts[-1],
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    entry["mode"] & 0o777,
+                    dir_fd=parent,
+                )
+                os.close(parent)
+                marker = (tuple(parts), False)
+                if marker not in created:
+                    created.append(marker)
+                digest = hashlib.sha256()
+                count = 0
+                source = archive.extractfile(member)
+                if source is None:
+                    raise BackupError("cannot read restore member: " + member.name)
+                with os.fdopen(descriptor, "wb") as output:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        output.write(chunk)
+                        digest.update(chunk)
+                        count += len(chunk)
+                    output.flush()
+                    os.fsync(output.fileno())
+                    if count != entry["size"] or digest.hexdigest() != entry["sha256"]:
+                        raise BackupError("restored hash mismatch: " + member.name)
+                    if os.geteuid() == 0:
+                        os.fchown(output.fileno(), entry["uid"], entry["gid"])
+                    os.fchmod(output.fileno(), entry["mode"] & 0o777)
+        for parts, entry in reversed(directories):
+            descriptor = open_directory(root_fd, parts, False, [])
+            try:
+                if os.geteuid() == 0:
+                    os.fchown(descriptor, entry["uid"], entry["gid"])
+                os.fchmod(descriptor, entry["mode"] & 0o777)
+            finally:
+                os.close(descriptor)
+    except Exception:
+        remove_created(root_fd, created)
+        raise
+    finally:
+        os.close(root_fd)
+    return destination
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    create = subparsers.add_parser("create")
+    create.add_argument("--output", type=Path, required=True)
+    create.add_argument("--source-root", type=Path, default=Path("/"))
+    create.add_argument("--force", action="store_true")
+    verify = subparsers.add_parser("verify")
+    verify.add_argument("archive", type=Path)
+    restore = subparsers.add_parser("restore")
+    restore.add_argument("archive", type=Path)
+    restore.add_argument("--destination", type=Path, required=True)
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "create":
+            digest = create_backup(
+                args.output,
+                args.source_root,
+                args.force,
+            )
+            print("created " + str(args.output.resolve()) + " sha256=" + digest)
+        elif args.command == "verify":
+            inspect_archive(args.archive)
+            print("verified " + str(args.archive.resolve()))
+        else:
+            destination = restore_backup(
+                args.archive,
+                args.destination,
+            )
+            print("restored " + str(destination))
+    except (BackupError, KeyError, OSError, tarfile.TarError) as error:
+        print("ERROR: " + str(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,12 @@
+[Unit]
+Description=Record A7S eMMC health daily
+
+[Timer]
+OnBootSec=1min
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=30
+Unit=a7s-health-history.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,14 @@
+[Unit]
+Description=A7S eMMC health history
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/a7s-health-history collect
+StateDirectory=a7s-health
+StateDirectoryMode=0750
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
