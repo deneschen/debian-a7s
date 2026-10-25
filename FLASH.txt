@@ -24,6 +24,19 @@ Preview all checks and the exact dd command without writing:
 
   bash ../Share/flash.sh --dry-run /dev/sdX ./debian-trixie-a7s.img
 
+Write the on-board eMMC while running this image from SD or another rescue
+system:
+
+  sudo a7s-flash --target emmc \
+      --image /path/to/debian-trixie-a7s.img --dry-run
+  sudo a7s-flash --target emmc \
+      --image /path/to/debian-trixie-a7s.img --yes
+
+The command identifies eMMC by the MMC device type and the 4022000
+controller. It refuses the running root disk, mounted partitions, active
+swap, device holders, and an image stored on the target. Success requires
+a direct-I/O readback that matches the complete raw image SHA-256.
+
 Do not run a second boot0/FIP flash after a full-image write. They are
 already at:
   LBA 256     boot0

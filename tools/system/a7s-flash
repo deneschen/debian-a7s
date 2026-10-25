@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Flash a verified A7S image to an idle on-board eMMC and read it back."""
+
+import argparse
+from dataclasses import dataclass
+import fcntl
+import gzip
+import hashlib
+import mmap
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+
+CHUNK = 4 * 1024 * 1024
+EMMC_CONTROLLER = "4022000"
+HASH_LINE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
+HEX_HASH = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+class FlashError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class FlashPlan:
+    image: Path
+    image_size: int
+    image_sha256: str
+    target: Path
+    devnum: int
+    controller: str
+    cid: str
+    capacity: int
+    root_device: int
+    source_device: int
+    source_identity: tuple
+
+
+def expected_hash(image, supplied):
+    if supplied:
+        if not HEX_HASH.fullmatch(supplied):
+            raise FlashError("--sha256 must be a SHA-256 hex digest")
+        return supplied.lower()
+    manifest = image.parent / "debian-trixie-a7s-current.sha256"
+    wanted = image.name[:-3] if image.name.endswith(".img.gz") else image.name
+    try:
+        lines = manifest.read_text(encoding="ascii").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise FlashError("provide --sha256 or an image manifest") from exc
+    matches = [m.group(1).lower() for line in lines
+               if (m := HASH_LINE.fullmatch(line)) and m.group(2) == wanted]
+    if len(matches) != 1:
+        raise FlashError("manifest needs exactly one SHA-256 for " + wanted)
+    return matches[0]
+
+
+def chunks(image):
+    opener = gzip.open if image.name.endswith(".img.gz") else open
+    try:
+        with opener(image, "rb") as src:
+            while block := src.read(CHUNK):
+                yield block
+    except (OSError, EOFError) as exc:
+        raise FlashError("cannot read complete image: " + str(exc)) from exc
+
+
+def check_image(image, expected, limit):
+    digest = hashlib.sha256()
+    length = 0
+    header = b""
+    for block in chunks(image):
+        if not header:
+            header = block[:512]
+        length += len(block)
+        if length > limit:
+            raise FlashError("image is larger than target capacity")
+        digest.update(block)
+    if length < 512 or length % 512 or len(header) < 512:
+        raise FlashError("image has invalid size or alignment")
+    if header[510:512] != b"\x55\xaa":
+        raise FlashError("image has no MBR signature")
+    if digest.hexdigest() != expected:
+        raise FlashError("source image SHA-256 mismatch")
+    return length
+
+
+def devnum(path):
+    return os.stat(path).st_rdev
+
+
+def mounted_devices(mountinfo=Path("/proc/self/mountinfo")):
+    devices = set()
+    for line in mountinfo.read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 3 or ":" not in fields[2]:
+            raise FlashError("cannot parse mountinfo")
+        major, minor = (int(x) for x in fields[2].split(":", 1))
+        devices.add(os.makedev(major, minor))
+    return devices
+
+
+def swap_devices(swaps=Path("/proc/swaps")):
+    devices = set()
+    lines = swaps.read_text().splitlines()
+    for line in lines[1:]:
+        parts = line.split()
+        if not parts:
+            continue
+        node = Path(parts[0])
+        try:
+            mode = node.stat()
+        except OSError as exc:
+            raise FlashError("cannot inspect swap source " + str(node)) from exc
+        devices.add(mode.st_rdev if stat.S_ISBLK(mode.st_mode) else mode.st_dev)
+    return devices
+
+
+class DeviceView:
+    def __init__(self, sysblock=Path("/sys/class/block"),
+                 devdir=Path("/dev")):
+        self.sysblock = sysblock
+        self.devdir = devdir
+
+    def candidates(self):
+        return sorted(path for path in self.sysblock.glob("mmcblk[0-9]*")
+                      if re.fullmatch(r"mmcblk\d+", path.name))
+
+    def target_info(self, name):
+        block = self.sysblock / name
+        if (block / "partition").exists():
+            return None
+        device = block / "device"
+        if device.joinpath("type").read_text().strip() != "MMC":
+            return None
+        if not any(part == EMMC_CONTROLLER or
+                   part.startswith(EMMC_CONTROLLER + ".")
+                   for part in block.resolve().parts):
+            return None
+        if block.joinpath("ro").read_text().strip() != "0":
+            raise FlashError("target is read-only")
+        cid = device.joinpath("cid").read_text().strip()
+        if not cid:
+            raise FlashError("eMMC CID is empty")
+        capacity = int(block.joinpath("size").read_text().strip()) * 512
+        node = self.devdir / name
+        mode = node.stat()
+        if not stat.S_ISBLK(mode.st_mode):
+            raise FlashError("target is not a block device")
+        return node.resolve(), mode.st_rdev, cid, capacity
+
+    def descendants(self, name):
+        devices = {devnum(self.devdir / name)}
+        for path in self.sysblock.glob(name + "p[0-9]*"):
+            devices.add(devnum(self.devdir / path.name))
+        return devices
+
+    def holders(self, name):
+        for path in [self.sysblock / name,
+                     *self.sysblock.glob(name + "p[0-9]*")]:
+            if any(path.joinpath("holders").iterdir()):
+                return True
+        return False
+
+
+def select_target(view):
+    selected = []
+    for block in view.candidates():
+        try:
+            result = view.target_info(block.name)
+        except (OSError, ValueError) as exc:
+            raise FlashError("cannot inspect " + block.name) from exc
+        if result is not None:
+            selected.append((block.name, result))
+    if len(selected) != 1:
+        raise FlashError("expected one MMC card on SMHC2; found " +
+                         str(len(selected)))
+    return selected[0]
+
+
+def check_unused(view, name, root_device, source_device):
+    try:
+        devices = view.descendants(name)
+        if root_device in devices:
+            raise FlashError("refusing the running root disk")
+        if source_device in devices:
+            raise FlashError("image resides on the target disk")
+        if devices & mounted_devices():
+            raise FlashError("target disk has mounted partitions")
+        if devices & swap_devices():
+            raise FlashError("target disk hosts active swap")
+        if view.holders(name):
+            raise FlashError("target disk has active holders")
+    except (OSError, ValueError) as exc:
+        raise FlashError("cannot inspect target usage") from exc
+
+
+def plan_flash(image, expected, view=None, root_device=None):
+    image = Path(image).resolve(strict=True)
+    image_mode = image.stat()
+    if not stat.S_ISREG(image_mode.st_mode):
+        raise FlashError("image must be a regular file")
+    view = view or DeviceView()
+    name, (target, number, cid, capacity) = select_target(view)
+    root_device = os.stat("/").st_dev if root_device is None else root_device
+    check_unused(view, name, root_device, image_mode.st_dev)
+    if capacity < 512:
+        raise FlashError("invalid eMMC capacity")
+    size = check_image(image, expected, capacity)
+    identity = source_identity(image_mode)
+    if source_identity(image.stat()) != identity:
+        raise FlashError("source changed during verification")
+    return FlashPlan(image, size, expected, target, number, EMMC_CONTROLLER,
+                     cid, capacity,
+                     root_device, image_mode.st_dev, identity)
+
+
+def source_identity(mode):
+    return (mode.st_dev, mode.st_ino, mode.st_size,
+            mode.st_mtime_ns, mode.st_ctime_ns)
+
+
+def assert_same_target(plan, view):
+    name, (target, number, cid, capacity) = select_target(view)
+    if (target != plan.target or number != plan.devnum or
+            cid != plan.cid or capacity != plan.capacity):
+        raise FlashError("eMMC identity changed after verification")
+    if source_identity(plan.image.stat()) != plan.source_identity:
+        raise FlashError("source changed after verification")
+    check_unused(view, name, plan.root_device, plan.source_device)
+
+
+def write_stream(image, output, length, expected):
+    digest = hashlib.sha256()
+    written = 0
+    for block in chunks(image):
+        digest.update(block)
+        written += len(block)
+        if written > length:
+            raise FlashError("source image grew during write")
+        remaining = memoryview(block)
+        while remaining:
+            count = output.write(remaining)
+            if count is None or count <= 0:
+                raise FlashError("short target write")
+            remaining = remaining[count:]
+    if written != length or digest.hexdigest() != expected:
+        raise FlashError("source changed during write")
+    output.flush()
+    os.fsync(output.fileno())
+
+
+def readback(path, length, expected, direct=True):
+    flags = os.O_RDONLY | os.O_CLOEXEC
+    if direct:
+        flags |= os.O_DIRECT
+    fd = os.open(path, flags)
+    try:
+        digest = hashlib.sha256()
+        remaining = length
+        with mmap.mmap(-1, CHUNK) as aligned:
+            region = memoryview(aligned)
+            try:
+                while remaining:
+                    wanted = min(CHUNK, remaining)
+                    count = os.readv(fd, [region[:wanted]])
+                    if count != wanted:
+                        raise FlashError("short target readback")
+                    digest.update(region[:count])
+                    remaining -= count
+            finally:
+                region.release()
+        if digest.hexdigest() != expected:
+            raise FlashError("target readback SHA-256 mismatch")
+    finally:
+        os.close(fd)
+
+
+def flash(plan, view=None):
+    view = view or DeviceView()
+    assert_same_target(plan, view)
+    fd = os.open(plan.target, os.O_RDWR | os.O_EXCL | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        mode = os.fstat(fd)
+        if not stat.S_ISBLK(mode.st_mode) or mode.st_rdev != plan.devnum:
+            raise FlashError("opened target identity does not match plan")
+        assert_same_target(plan, view)
+        with os.fdopen(os.dup(fd), "wb", buffering=0) as output:
+            write_stream(plan.image, output, plan.image_size, plan.image_sha256)
+        os.fsync(fd)
+        fcntl.ioctl(fd, 0x1261)  # BLKFLSBUF
+        readback(plan.target, plan.image_size, plan.image_sha256)
+    finally:
+        os.close(fd)
+
+
+def root_medium(number):
+    path = Path("/sys/dev/block") / f"{os.major(number)}:{os.minor(number)}"
+    parts = path.resolve().parts
+    for controller, medium in (("4020000", "sd"), ("4022000", "emmc")):
+        if any(part == controller or part.startswith(controller + ".")
+               for part in parts):
+            return medium
+    return "other"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", choices=("emmc",), required=True)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--sha256", help="expected SHA-256 of raw .img")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--yes", action="store_true")
+    args = parser.parse_args(argv)
+    if not args.dry_run and not args.yes:
+        parser.error("writing requires --yes")
+    try:
+        expected = expected_hash(args.image.resolve(), args.sha256)
+        plan = plan_flash(args.image, expected)
+        print(f"target={plan.target} controller={EMMC_CONTROLLER} "
+              f"cid={plan.cid} capacity={plan.capacity} "
+              f"root_device={os.major(plan.root_device)}:"
+              f"{os.minor(plan.root_device)} "
+              f"root_medium={root_medium(plan.root_device)} "
+              f"image_size={plan.image_size} sha256={plan.image_sha256}",
+              flush=True)
+        if args.dry_run:
+            print("DRY RUN: no data written")
+            return 0
+        flash(plan)
+        print("PASS: target readback SHA-256 matches source", flush=True)
+        return 0
+    except (FlashError, OSError, ValueError) as exc:
+        print("ERROR: " + str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
