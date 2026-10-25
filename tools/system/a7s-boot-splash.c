@@ -1,18 +1,20 @@
 /*
  * a7s-boot-splash - small dependency-free framebuffer boot animation.
  *
- * The image has DRM fbdev emulation but no bound framebuffer console, so the
- * panel stays black until a userspace client draws.  This program paints the
- * sunxi-drm /dev/fb0 directly and is intentionally self-contained.
+ * The persistent display watcher owns its scanout buffer and yields to other
+ * DRM clients. The framebuffer interface remains available for shutdown.
  */
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <ifaddrs.h>
 #include <linux/fb.h>
 #include <limits.h>
 #include <math.h>
+#include <net/if.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -20,8 +22,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -55,6 +59,65 @@ typedef struct {
 	struct fb_var_screeninfo var;
 	struct fb_fix_screeninfo fix;
 } framebuffer_t;
+
+enum boot_state {
+	BOOT_STARTING,
+	BOOT_STARTED,
+	BOOT_DEGRADED,
+	BOOT_TIMEOUT,
+};
+
+struct system_status {
+	enum boot_state boot;
+	int ssh;
+	char address[INET_ADDRSTRLEN];
+	char medium[12];
+};
+
+enum display_state {
+	DISPLAY_DISCONNECTED,
+	DISPLAY_SETTLING,
+	DISPLAY_BUSY,
+	DISPLAY_ACTIVE,
+	DISPLAY_RETRY,
+	DISPLAY_FAILED,
+};
+
+struct output_snapshot {
+	uint32_t connector_id;
+	uint32_t crtc_id;
+	bool connected;
+	bool mux_ready;
+	uint64_t signature;
+	struct drm_mode_modeinfo mode;
+};
+
+enum display_presentation {
+	PRESENT_WATCH,
+	PRESENT_DEMO,
+	PRESENT_TEST,
+};
+
+struct display_monitor {
+	enum display_state state;
+	uint64_t signature;
+	double changed_at;
+	double retry_at;
+	unsigned int attempts;
+	double animation_started;
+	bool animation;
+	struct system_status drawn;
+};
+
+struct display_buffer {
+	int fd;
+	uint32_t handle;
+	uint32_t framebuffer;
+	uint32_t crtc_id;
+	size_t size;
+	canvas_t canvas;
+	canvas_t background;
+};
 
 typedef struct {
 	char ch;
@@ -741,35 +804,6 @@ static void close_framebuffer(framebuffer_t *fb)
 	fb->fd = -1;
 }
 
-/*
- * The sunxi fbdev can be recreated when the Type-C/DP link finishes
- * training.  The old mmap then points at a framebuffer that is no longer
- * scanned out, so compare the identity and remap when it changes.
- */
-static bool framebuffer_changed(const framebuffer_t *fb)
-{
-	struct fb_var_screeninfo var;
-	struct fb_fix_screeninfo fix;
-	int fd;
-	int ret;
-
-	fd = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return true;
-	ret = ioctl(fd, FBIOGET_VSCREENINFO, &var);
-	if (ret == 0)
-		ret = ioctl(fd, FBIOGET_FSCREENINFO, &fix);
-	close(fd);
-	if (ret < 0)
-		return true;
-	return fix.smem_start != fb->fix.smem_start ||
-	       fix.smem_len != fb->fix.smem_len ||
-	       fix.line_length != fb->fix.line_length ||
-	       var.xres != fb->var.xres ||
-	       var.yres != fb->var.yres ||
-	       var.yres_virtual != fb->var.yres_virtual;
-}
-
 static double monotonic_now(void)
 {
 	struct timespec ts;
@@ -788,195 +822,6 @@ static int drm_ioctl(int fd, unsigned long request, void *arg)
 	return ret;
 }
 
-static int drm_get_plane_fb(int fd, uint32_t crtc_id, uint32_t *out)
-{
-	struct drm_mode_get_plane_res res = {0};
-	struct drm_mode_get_plane plane;
-	uint32_t *ids;
-	unsigned int i;
-	int found = 0;
-
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &res) < 0 ||
-	    !res.count_planes)
-		return -1;
-	ids = calloc(res.count_planes, sizeof(*ids));
-	if (!ids)
-		return -1;
-	res.plane_id_ptr = (uintptr_t)ids;
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETPLANERESOURCES, &res) < 0)
-		goto out;
-	for (i = 0; i < res.count_planes; i++) {
-		memset(&plane, 0, sizeof(plane));
-		plane.plane_id = ids[i];
-		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETPLANE, &plane) < 0)
-			continue;
-		if (plane.crtc_id == crtc_id && plane.fb_id) {
-			*out = plane.fb_id;
-			found = 1;
-			break;
-		}
-	}
-out:
-	free(ids);
-	return found ? 0 : -1;
-}
-
-/*
- * The Type-C mux can cycle through SAFE after the first DP mode is set.
- * A CRTC disable/enable after the mux settles makes the DP encoder train
- * the link again; otherwise the connector reports "connected" but the
- * monitor receives no pixels.
- */
-static int drm_force_modeset(void)
-{
-	struct drm_mode_card_res res = {0};
-	struct drm_mode_crtc crtc;
-	struct drm_mode_modeinfo mode = {0};
-	uint32_t *connectors = NULL;
-	uint32_t *crtcs = NULL;
-	uint32_t *encoders = NULL;
-	uint32_t connector_id = 0;
-	uint32_t crtc_id = 0;
-	uint32_t fb_id = 0;
-	int fd = -1;
-	int ret = -1;
-	unsigned int i;
-	bool master = false;
-
-	fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
-	if (fd < 0) {
-		fprintf(stderr, "boot splash: cannot open card0: %s\n",
-			strerror(errno));
-		return -1;
-	}
-	if (drm_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) < 0) {
-		fprintf(stderr, "boot splash: cannot become DRM master: %s\n",
-			strerror(errno));
-		goto out;
-	}
-	master = true;
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
-		goto out;
-	if (!res.count_connectors || !res.count_crtcs)
-		goto out;
-	connectors = calloc(res.count_connectors, sizeof(*connectors));
-	crtcs = calloc(res.count_crtcs, sizeof(*crtcs));
-	encoders = calloc(res.count_encoders, sizeof(*encoders));
-	if (!connectors || !crtcs || !encoders)
-		goto out;
-	res.connector_id_ptr = (uintptr_t)connectors;
-	res.crtc_id_ptr = (uintptr_t)crtcs;
-	res.encoder_id_ptr = (uintptr_t)encoders;
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
-		goto out;
-
-	for (i = 0; i < res.count_connectors; i++) {
-		struct drm_mode_get_connector conn = {0};
-		uint32_t id = connectors[i];
-
-		conn.connector_id = id;
-		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0)
-			continue;
-		if (conn.connection == DRM_MODE_CONNECTED && conn.count_modes) {
-			connector_id = id;
-			break;
-		}
-	}
-	if (!connector_id)
-		goto out;
-
-	for (i = 0; i < res.count_crtcs; i++) {
-		memset(&crtc, 0, sizeof(crtc));
-		crtc.crtc_id = crtcs[i];
-		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc) < 0)
-			continue;
-		if (crtc.mode_valid && crtc.fb_id) {
-			crtc_id = crtc.crtc_id;
-			fb_id = crtc.fb_id;
-			memcpy(&mode, &crtc.mode, sizeof(mode));
-			break;
-		}
-	}
-	if (!crtc_id)
-		goto out;
-	if (!fb_id && drm_get_plane_fb(fd, crtc_id, &fb_id) < 0)
-		goto out;
-
-	fprintf(stderr,
-		"boot splash: forcing modeset conn=%u crtc=%u fb=%u mode=%s\n",
-		connector_id, crtc_id, fb_id, mode.name);
-	memset(&crtc, 0, sizeof(crtc));
-	crtc.crtc_id = crtc_id;
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0)
-		goto out;
-	usleep(150000);
-	memset(&crtc, 0, sizeof(crtc));
-	crtc.crtc_id = crtc_id;
-	crtc.fb_id = fb_id;
-	crtc.set_connectors_ptr = (uintptr_t)&connector_id;
-	crtc.count_connectors = 1;
-	crtc.x = 0;
-	crtc.y = 0;
-	crtc.mode_valid = 1;
-	memcpy(&crtc.mode, &mode, sizeof(mode));
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0) {
-		fprintf(stderr, "boot splash: modeset failed: %s\n",
-			strerror(errno));
-		goto out;
-	}
-	ret = 0;
-out:
-	if (master)
-		drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
-	if (fd >= 0)
-		close(fd);
-	free(connectors);
-	free(crtcs);
-	free(encoders);
-	return ret;
-}
-
-static void wait_for_dp_mux(void)
-{
-	char path[PATH_MAX] = "";
-	char state[64];
-	glob_t matches;
-	double stable_since = -1.0;
-	int i;
-
-	memset(&matches, 0, sizeof(matches));
-	if (glob("/sys/devices/platform/*phy_switcher/debug/mux", 0, NULL,
-		 &matches) == 0 && matches.gl_pathc > 0) {
-		snprintf(path, sizeof(path), "%s", matches.gl_pathv[0]);
-	}
-	globfree(&matches);
-	if (!path[0])
-		return;
-
-	for (i = 0; i < 80; i++) {
-		FILE *file = fopen(path, "re");
-		bool dp = false;
-
-		if (file) {
-			if (fgets(state, sizeof(state), file)) {
-				state[strcspn(state, "\r\n")] = '\0';
-				dp = strcmp(state, "STATE_DP_D") == 0;
-			}
-			fclose(file);
-		}
-		if (dp) {
-			if (stable_since < 0.0)
-				stable_since = monotonic_now();
-			else if (monotonic_now() - stable_since >= 1.2)
-				return;
-		} else {
-			stable_since = -1.0;
-		}
-		usleep(100000);
-	}
-	fprintf(stderr, "boot splash: DP mux did not settle in 8 s\n");
-}
-
 static void sleep_until(double deadline)
 {
 	struct timespec ts;
@@ -990,15 +835,16 @@ static void sleep_until(double deadline)
 	clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL);
 }
 
-static int systemd_active(const char *unit)
+static int systemd_query(const char *verb, const char *unit)
 {
 	pid_t pid;
 	int status = 0;
 	pid_t waited;
+	double deadline = monotonic_now() + 1.0;
 
 	pid = fork();
 	if (pid < 0)
-		return 0;
+		return -1;
 	if (pid == 0) {
 		int fd = open("/dev/null", O_WRONLY);
 		if (fd >= 0) {
@@ -1007,18 +853,32 @@ static int systemd_active(const char *unit)
 			if (fd > STDERR_FILENO)
 				close(fd);
 		}
-		execl("/usr/bin/systemctl", "systemctl", "is-active",
+		execl("/usr/bin/systemctl", "systemctl", verb,
 		      "--quiet", unit, (char *)NULL);
-		execl("/bin/systemctl", "systemctl", "is-active", "--quiet",
+		execl("/bin/systemctl", "systemctl", verb, "--quiet",
 		      unit, (char *)NULL);
 		_exit(127);
 	}
-	do {
-		waited = waitpid(pid, &status, 0);
-	} while (waited < 0 && errno == EINTR);
-	if (waited < 0)
-		return 0;
-	return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+	while ((waited = waitpid(pid, &status, WNOHANG)) == 0 ||
+	       (waited < 0 && errno == EINTR)) {
+		if (monotonic_now() >= deadline) {
+			kill(pid, SIGKILL);
+			while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+				;
+			return -1;
+		}
+		usleep(10000);
+	}
+	if (waited < 0 || !WIFEXITED(status))
+		return -1;
+	if (WEXITSTATUS(status) == 0)
+		return 1;
+	return WEXITSTATUS(status) == 1 || WEXITSTATUS(status) == 3 ? 0 : -1;
+}
+
+static int systemd_active(const char *unit)
+{
+	return systemd_query("is-active", unit);
 }
 
 static void on_signal(int sig)
@@ -1027,86 +887,513 @@ static void on_signal(int sig)
 	stop_requested = 1;
 }
 
-static int run_boot(framebuffer_t *fb, bool demo)
+static enum boot_state boot_state_from(int started, int failed, double elapsed)
 {
-	double start = monotonic_now();
-	double next = start;
-	double ready_at = -1.0;
-	double last_poll = start;
-	double last_fb_poll = start;
-	double stable_since = start;
-	int frame = 0;
-
-	make_background(&fb->bg);
-	memcpy(fb->fb.pixels, fb->bg.pixels,
-	       (size_t)fb->fb.stride * fb->fb.h);
-	fprintf(stderr,
-		"boot splash: fb %dx%d virtual=%dx%d stride=%d smem=%#lx len=%lu\n",
-		fb->fb.w, fb->fb.h, fb->var.xres_virtual,
-		fb->var.yres_virtual, fb->fb.stride,
-		(unsigned long)fb->fix.smem_start,
-		(unsigned long)fb->fix.smem_len);
-	while (!stop_requested) {
-		double now = monotonic_now();
-		double elapsed = now - start;
-
-		if (!demo && now - last_fb_poll >= 0.4) {
-			last_fb_poll = now;
-			if (fb->fd < 0 || framebuffer_changed(fb)) {
-				close_framebuffer(fb);
-				if (open_framebuffer(fb) == 0) {
-					make_background(&fb->bg);
-					memcpy(fb->fb.pixels, fb->bg.pixels,
-					       (size_t)fb->fb.stride * fb->fb.h);
-					stable_since = now;
-					fprintf(stderr,
-						"boot splash: remapped fb %dx%d smem=%#lx len=%lu\n",
-						fb->fb.w, fb->fb.h,
-						(unsigned long)fb->fix.smem_start,
-						(unsigned long)fb->fix.smem_len);
-				} else {
-					fprintf(stderr,
-						"boot splash: waiting for fb0: %s\n",
-						strerror(errno));
-				}
-			}
-		}
-		if (fb->fd < 0)
-			goto sleep_frame;
-		if (!demo && ready_at < 0.0 && elapsed >= 1.0 &&
-		    now - last_poll >= 0.75) {
-			last_poll = now;
-			if (systemd_active("multi-user.target") && elapsed >= 2.5)
-				ready_at = now;
-		}
-		if (demo && ready_at < 0.0 && elapsed >= 12.0)
-			ready_at = now;
-		if (!demo && ready_at < 0.0 && elapsed >= 35.0)
-			ready_at = now;
-		draw_boot_frame(&fb->fb, &fb->bg, elapsed,
-				ready_at < 0.0 ? -1.0 : now - ready_at);
-		__sync_synchronize();
-		frame++;
-		if (ready_at >= 0.0 && now - ready_at >= 2.2 &&
-		    now - stable_since >= 2.0)
-			break;
-sleep_frame:
-		next += 1.0 / 30.0;
-		if (next < now - 0.1)
-			next = now + 1.0 / 30.0;
-		sleep_until(next);
-	}
-	return frame > 0 ? 0 : 1;
+	if (started > 0)
+		return failed > 0 ? BOOT_DEGRADED : BOOT_STARTED;
+	return elapsed >= 35.0 ? BOOT_TIMEOUT : BOOT_STARTING;
 }
 
-static int run_test(framebuffer_t *fb)
+static const char *boot_state_label(enum boot_state state)
 {
-	make_background(&fb->bg);
-	memcpy(fb->fb.pixels, fb->bg.pixels,
-	       (size_t)fb->fb.stride * fb->fb.h);
-	draw_test_frame(&fb->fb);
-	__sync_synchronize();
+	static const char *const labels[] = {
+		"SYSTEM STARTING", "SYSTEM STARTED", "SERVICE FAILED", "STARTUP TIMEOUT"
+	};
+	return labels[state];
+}
+
+static void read_system_status(struct system_status *status, double elapsed)
+{
+	struct ifaddrs *addresses = NULL;
+	struct ifaddrs *address;
+	struct stat root;
+	char link[PATH_MAX], target[PATH_MAX];
+	ssize_t length;
+	int started = systemd_active("multi-user.target");
+	int failed = systemd_query("is-failed", NULL);
+
+	memset(status, 0, sizeof(*status));
+	status->boot = boot_state_from(started, failed, elapsed);
+	status->ssh = systemd_active("ssh.service");
+	strcpy(status->medium, "UNKNOWN");
+	if (stat("/", &root) == 0) {
+		snprintf(link, sizeof(link), "/sys/dev/block/%u:%u",
+			 major(root.st_dev), minor(root.st_dev));
+		length = readlink(link, target, sizeof(target) - 1);
+		if (length > 0) {
+			target[length] = 0;
+			if (strstr(target, "4022000"))
+				strcpy(status->medium, "EMMC");
+			else if (strstr(target, "4020000"))
+				strcpy(status->medium, "SD");
+		}
+	}
+	if (getifaddrs(&addresses) != 0)
+		return;
+	for (address = addresses; address; address = address->ifa_next) {
+		const struct sockaddr_in *ipv4;
+
+		if (!address->ifa_addr || address->ifa_addr->sa_family != AF_INET ||
+		    !(address->ifa_flags & IFF_UP) ||
+		    (address->ifa_flags & IFF_LOOPBACK))
+			continue;
+		ipv4 = (const struct sockaddr_in *)address->ifa_addr;
+		if (!inet_ntop(AF_INET, &ipv4->sin_addr, status->address,
+			       sizeof(status->address)))
+			continue;
+		break;
+	}
+	freeifaddrs(addresses);
+}
+
+static void draw_fitted_line(canvas_t *c, int y, const char *text, int scale,
+			     uint32_t color)
+{
+	while (scale > 1 && text_width(text, scale, scale) > c->w * 9 / 10)
+		scale--;
+	draw_text_center(c, y, text, scale, scale, color);
+}
+
+static void draw_status(canvas_t *c, const canvas_t *bg,
+			const struct system_status *status)
+{
+	char line[80];
+	int scale = c->h / 160;
+	int small = c->h / 220;
+	uint32_t cyan = rgb(c, 54, 213, 226);
+	uint32_t warm = rgb(c, 250, 244, 232);
+	uint32_t amber = rgb(c, 255, 142, 62);
+	uint32_t muted = rgb(c, 147, 170, 178);
+
+	if (scale < 1)
+		scale = 1;
+	if (small < 1)
+		small = 1;
+	memcpy(c->pixels, bg->pixels, (size_t)c->stride * c->h);
+	draw_big_text(c, (c->w - big_text_width(scale * 2, scale * 4)) / 2,
+		      c->h * 15 / 100, scale * 2, scale * 4, warm);
+	draw_fitted_line(c, c->h * 43 / 100, boot_state_label(status->boot),
+			 scale, status->boot == BOOT_STARTED ? cyan : amber);
+	snprintf(line, sizeof(line), "BOOT MEDIUM  %s", status->medium);
+	draw_fitted_line(c, c->h * 57 / 100, line, small, muted);
+	if (status->address[0])
+		snprintf(line, sizeof(line), "IP  %s", status->address);
+	else
+		strcpy(line, "NETWORK OFFLINE");
+	draw_fitted_line(c, c->h * 67 / 100, line, small, warm);
+	strcpy(line, status->ssh > 0 ? "SSH SERVICE ACTIVE" :
+		   status->ssh == 0 ? "SSH SERVICE INACTIVE" : "SSH STATE UNKNOWN");
+	draw_fitted_line(c, c->h * 77 / 100, line, small,
+			 status->ssh > 0 ? cyan : amber);
+	draw_corner_marks(c, rgb(c, 47, 74, 82));
+}
+
+static uint64_t signature_bytes(uint64_t value, const void *data, size_t size)
+{
+	const unsigned char *bytes = data;
+	size_t i;
+
+	for (i = 0; i < size; i++)
+		value = (value ^ bytes[i]) * UINT64_C(1099511628211);
+	return value;
+}
+
+static void read_output_signature(struct output_snapshot *out)
+{
+	glob_t paths = {0};
+	uint64_t hash = UINT64_C(1469598103934665603);
+	size_t i;
+
+	out->mux_ready = true;
+	if (glob("/sys/devices/platform/*phy_switcher/debug/mux", 0, NULL,
+		 &paths) == 0 && paths.gl_pathc) {
+		char state[64] = "";
+		FILE *file = fopen(paths.gl_pathv[0], "re");
+		if (file) {
+			if (!fgets(state, sizeof(state), file))
+				state[0] = '\0';
+			fclose(file);
+		}
+		state[strcspn(state, "\r\n")] = 0;
+		out->mux_ready = strcmp(state, "STATE_DP_D") == 0;
+		hash = signature_bytes(hash, state, strlen(state));
+	}
+	globfree(&paths);
+	memset(&paths, 0, sizeof(paths));
+	if (glob("/sys/class/drm/card0-*/edid", 0, NULL, &paths) == 0) {
+		for (i = 0; i < paths.gl_pathc; i++) {
+			unsigned char bytes[4096];
+			FILE *file = fopen(paths.gl_pathv[i], "re");
+			size_t size;
+			if (!file)
+				continue;
+			size = fread(bytes, 1, sizeof(bytes), file);
+			fclose(file);
+			hash = signature_bytes(hash, bytes, size);
+		}
+	}
+	globfree(&paths);
+	hash = signature_bytes(hash, &out->connector_id, sizeof(out->connector_id));
+	hash = signature_bytes(hash, &out->mode, sizeof(out->mode));
+	out->signature = hash;
+}
+
+static int query_output(int fd, struct output_snapshot *out)
+{
+	struct drm_mode_card_res res = {0};
+	uint32_t connectors[64], crtcs[32];
+	unsigned int i;
+
+	memset(out, 0, sizeof(*out));
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
+		return -1;
+	if (res.count_connectors > 64 || res.count_crtcs > 32)
+		return -1;
+	res.connector_id_ptr = (uintptr_t)connectors;
+	res.crtc_id_ptr = (uintptr_t)crtcs;
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0 ||
+	    res.count_connectors > 64 || res.count_crtcs > 32)
+		return -1;
+	for (i = 0; i < res.count_connectors; i++) {
+		struct drm_mode_get_connector conn = {0};
+		struct drm_mode_modeinfo modes[256] = {0};
+		uint32_t encoders[64];
+		unsigned int j;
+
+		conn.connector_id = connectors[i];
+		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
+		    conn.connection != DRM_MODE_CONNECTED || !conn.count_modes ||
+		    conn.count_modes > 256 || conn.count_encoders > 64 ||
+		    conn.connector_type == 18)
+			continue;
+		conn.modes_ptr = (uintptr_t)modes;
+		conn.encoders_ptr = (uintptr_t)encoders;
+		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
+		    !conn.count_modes || conn.count_modes > 256 || conn.count_encoders > 64)
+			continue;
+		out->mode = modes[0];
+		for (j = 0; j < conn.count_modes; j++) {
+			if (modes[j].type & DRM_MODE_TYPE_PREFERRED) {
+				out->mode = modes[j];
+				break;
+			}
+		}
+		if (!out->mode.hdisplay || !out->mode.vdisplay ||
+		    out->mode.hdisplay > 8192 || out->mode.vdisplay > 8192)
+			continue;
+		for (j = 0; j < conn.count_encoders; j++) {
+			struct drm_mode_get_encoder enc = {0};
+			unsigned int k;
+			enc.encoder_id = encoders[j];
+			if (drm_ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &enc) < 0)
+				continue;
+			for (k = 0; k < res.count_crtcs; k++) {
+				if ((enc.possible_crtcs & (1U << k)) &&
+				    (!out->crtc_id || enc.crtc_id == crtcs[k]))
+					out->crtc_id = crtcs[k];
+			}
+		}
+		if (!out->crtc_id)
+			continue;
+		out->connector_id = conn.connector_id;
+		out->connected = true;
+		break;
+	}
+	read_output_signature(out);
 	return 0;
+}
+
+static bool display_modeset_due(struct display_monitor *monitor,
+			       const struct output_snapshot *out, double now)
+{
+	if (!out->connected) {
+		monitor->state = DISPLAY_DISCONNECTED;
+		monitor->signature = 0;
+		monitor->attempts = 0;
+		monitor->animation = false;
+		return false;
+	}
+	if (monitor->signature != out->signature) {
+		monitor->signature = out->signature;
+		monitor->changed_at = now;
+		monitor->retry_at = now;
+		monitor->attempts = 0;
+		monitor->state = DISPLAY_SETTLING;
+	}
+	if (!out->mux_ready || now - monitor->changed_at < 1.2)
+		return false;
+	if (monitor->state == DISPLAY_ACTIVE)
+		return false;
+	if (monitor->attempts >= 5) {
+		monitor->state = DISPLAY_FAILED;
+		return false;
+	}
+	return now >= monitor->retry_at;
+}
+
+static void destroy_display_buffer(struct display_buffer *buffer)
+{
+	if (buffer->canvas.pixels)
+		munmap(buffer->canvas.pixels, buffer->size);
+	free(buffer->background.pixels);
+	if (buffer->framebuffer)
+		drm_ioctl(buffer->fd, DRM_IOCTL_MODE_RMFB, &buffer->framebuffer);
+	if (buffer->handle) {
+		struct drm_mode_destroy_dumb destroy = {.handle = buffer->handle};
+		drm_ioctl(buffer->fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+	}
+	memset(buffer, 0, sizeof(*buffer));
+	buffer->fd = -1;
+}
+
+static int create_display_buffer(struct display_buffer *buffer, int fd,
+				const struct output_snapshot *out)
+{
+	struct drm_mode_create_dumb create = {
+		.width = out->mode.hdisplay, .height = out->mode.vdisplay, .bpp = 32
+	};
+	struct drm_mode_map_dumb map = {0};
+	struct drm_mode_fb_cmd fb = {0};
+	void *pixels;
+
+	memset(buffer, 0, sizeof(*buffer));
+	buffer->fd = fd;
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &create) < 0)
+		return -1;
+	buffer->handle = create.handle;
+	if (create.pitch < create.width * 4 || create.size > SIZE_MAX ||
+	    create.size < (uint64_t)create.pitch * create.height)
+		goto fail;
+	buffer->size = (size_t)create.size;
+	fb.width = create.width;
+	fb.height = create.height;
+	fb.pitch = create.pitch;
+	fb.bpp = 32;
+	fb.depth = 24;
+	fb.handle = create.handle;
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_ADDFB, &fb) < 0)
+		goto fail;
+	buffer->framebuffer = fb.fb_id;
+	map.handle = create.handle;
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_MAP_DUMB, &map) < 0)
+		goto fail;
+	pixels = mmap(NULL, buffer->size, PROT_READ | PROT_WRITE,
+		      MAP_SHARED, fd, (off_t)map.offset);
+	if (pixels == MAP_FAILED)
+		goto fail;
+	buffer->canvas = (canvas_t) {
+		.pixels = pixels, .w = create.width, .h = create.height,
+		.stride = create.pitch, .red = {16, 8, 0},
+		.green = {8, 8, 0}, .blue = {0, 8, 0}
+	};
+	buffer->background = buffer->canvas;
+	buffer->background.pixels = calloc(1, buffer->size);
+	if (!buffer->background.pixels)
+		goto fail;
+	make_background(&buffer->background);
+	buffer->crtc_id = out->crtc_id;
+	return 0;
+fail:
+	destroy_display_buffer(buffer);
+	return -1;
+}
+
+static int activate_display(struct display_buffer *buffer, int fd,
+			    const struct output_snapshot *out,
+			    const struct system_status *status)
+{
+	struct display_buffer fresh;
+	struct drm_mode_crtc crtc = {.crtc_id = out->crtc_id};
+	struct drm_mode_crtc previous = {.crtc_id = out->crtc_id};
+	uint32_t connector = out->connector_id;
+	bool disabled = false;
+
+	(void)drm_ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &previous);
+	if (create_display_buffer(&fresh, fd, out) < 0)
+		return -1;
+	draw_status(&fresh.canvas, &fresh.background, status);
+	__sync_synchronize();
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0)
+		goto fail;
+	disabled = true;
+	usleep(150000);
+	crtc.fb_id = fresh.framebuffer;
+	crtc.set_connectors_ptr = (uintptr_t)&connector;
+	crtc.count_connectors = 1;
+	crtc.mode_valid = 1;
+	crtc.mode = out->mode;
+	if (drm_ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &crtc) < 0)
+		goto fail;
+	destroy_display_buffer(buffer);
+	*buffer = fresh;
+	fprintf(stderr, "display: modeset connector=%u crtc=%u mode=%s\n",
+		out->connector_id, out->crtc_id, out->mode.name);
+	return 0;
+fail:
+	if (disabled && previous.mode_valid && previous.fb_id) {
+		previous.set_connectors_ptr = (uintptr_t)&connector;
+		previous.count_connectors = 1;
+		(void)drm_ioctl(fd, DRM_IOCTL_MODE_SETCRTC, &previous);
+	}
+	destroy_display_buffer(&fresh);
+	return -1;
+}
+
+static bool display_buffer_scanned(int fd, const struct display_buffer *buffer)
+{
+	struct drm_mode_crtc crtc = {.crtc_id = buffer->crtc_id};
+	return buffer->framebuffer &&
+	       drm_ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc) == 0 &&
+	       crtc.mode_valid && crtc.fb_id == buffer->framebuffer;
+}
+
+static void update_display(struct display_monitor *monitor,
+			   struct display_buffer *buffer, int fd,
+			   const struct output_snapshot *out,
+			   const struct system_status *status, double now,
+			   enum display_presentation presentation)
+{
+	bool due;
+	bool busy;
+	bool demo = presentation == PRESENT_DEMO;
+	bool test = presentation == PRESENT_TEST;
+	bool finite = presentation != PRESENT_WATCH;
+
+	due = display_modeset_due(monitor, out, now);
+	if (!out->connected)
+		return;
+	busy = monitor->state == DISPLAY_BUSY;
+	if (drm_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) < 0) {
+		monitor->state = DISPLAY_BUSY;
+		monitor->animation = false;
+		return;
+	}
+	if (busy) {
+		if (display_buffer_scanned(fd, buffer))
+			monitor->state = DISPLAY_ACTIVE;
+		else {
+			monitor->state = DISPLAY_RETRY;
+			monitor->attempts = 0;
+			monitor->retry_at = now;
+		}
+	}
+	if (monitor->state == DISPLAY_ACTIVE &&
+	    !display_buffer_scanned(fd, buffer)) {
+		monitor->state = DISPLAY_RETRY;
+		monitor->attempts = 0;
+		monitor->retry_at = now;
+	}
+	due = display_modeset_due(monitor, out, now);
+	if (due) {
+		struct output_snapshot verified;
+		if (query_output(fd, &verified) == 0 &&
+		    verified.signature == out->signature &&
+		    verified.connected && verified.mux_ready) {
+			monitor->attempts++;
+			if (activate_display(buffer, fd, &verified, status) == 0) {
+				monitor->state = DISPLAY_ACTIVE;
+				monitor->animation_started = now;
+				monitor->animation = demo || status->boot == BOOT_STARTING;
+				monitor->drawn = *status;
+			} else {
+				monitor->state = DISPLAY_RETRY;
+				monitor->retry_at = now + 2.0;
+				fprintf(stderr, "display: modeset attempt %u failed: %s\n",
+					monitor->attempts, strerror(errno));
+			}
+		}
+	}
+	if (monitor->state == DISPLAY_ACTIVE &&
+	    display_buffer_scanned(fd, buffer)) {
+		if (test) {
+			draw_test_frame(&buffer->canvas);
+		} else if (monitor->animation && (demo || status->boot == BOOT_STARTING) &&
+		    now - monitor->animation_started < 35.0) {
+			draw_boot_frame(&buffer->canvas, &buffer->background,
+					now - monitor->animation_started,
+					demo && now - monitor->animation_started >= 12.0 ?
+					now - monitor->animation_started - 12.0 : -1.0);
+		} else if (monitor->animation || memcmp(status, &monitor->drawn, sizeof(*status))) {
+			monitor->animation = false;
+			draw_status(&buffer->canvas, &buffer->background, status);
+			monitor->drawn = *status;
+		}
+	}
+	__sync_synchronize();
+	if (!finite)
+		drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
+}
+
+static int run_watch(const char *mode)
+{
+	struct display_buffer buffer = {.fd = -1};
+	struct display_monitor monitor = {0};
+	struct system_status status = {0};
+	struct output_snapshot out = {0};
+	double start = monotonic_now();
+	double last_status = -10.0;
+	double last_output = -10.0;
+	int fd = -1;
+	bool demo = strcmp(mode, "--demo") == 0;
+	bool test = strcmp(mode, "--test") == 0;
+	bool finite = demo || test;
+	bool was_connected = false;
+	int lock = -1;
+
+	if (!finite) {
+		lock = open("/run/a7s-display.lock", O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+		if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) {
+			fprintf(stderr, "display: watcher already running or lock unavailable\n");
+			if (lock >= 0)
+				close(lock);
+			return 1;
+		}
+	}
+
+	while (!stop_requested) {
+		double now = monotonic_now();
+
+		if (finite && now - start >= (demo ? 18.0 : 8.0))
+			break;
+		if (now - last_status >= (out.connected ? 2.0 : 30.0)) {
+			read_system_status(&status, now - start);
+			last_status = now;
+		}
+		if (fd < 0) {
+			fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+			if (fd < 0)
+				goto idle;
+			drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
+		}
+		if (now - last_output >= 0.5) {
+			last_output = now;
+			if (query_output(fd, &out) < 0)
+				goto idle;
+			if (out.connected && !was_connected)
+				last_status = -10.0;
+			was_connected = out.connected;
+		}
+		update_display(&monitor, &buffer, fd, &out, &status, now,
+			       demo ? PRESENT_DEMO : test ? PRESENT_TEST : PRESENT_WATCH);
+idle:
+		sleep_until(monotonic_now() +
+			    (monitor.animation ? 1.0 / 30.0 :
+			     out.connected ? 0.5 : 1.0));
+	}
+	if (fd >= 0) {
+		if (drm_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) == 0) {
+			destroy_display_buffer(&buffer);
+			drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
+		} else {
+			if (buffer.canvas.pixels)
+				munmap(buffer.canvas.pixels, buffer.size);
+			free(buffer.background.pixels);
+		}
+		close(fd);
+	}
+	if (lock >= 0)
+		close(lock);
+	return finite && monitor.state != DISPLAY_ACTIVE ? 1 : 0;
 }
 
 static int run_shutdown(framebuffer_t *fb)
@@ -1195,7 +1482,7 @@ static int selftest(void)
 	return sum1 == 0 || sum2 == 0 ? 1 : 0;
 }
 
-static int render_ppm(const char *path, bool boot_frame)
+static int render_ppm(const char *path, int frame)
 {
 	uint8_t *pixels;
 	uint8_t *background;
@@ -1224,7 +1511,17 @@ static int render_ppm(const char *path, bool boot_frame)
 	bg.pixels = background;
 	make_background(&bg);
 	memcpy(c.pixels, bg.pixels, (size_t)width * height * 4);
-	if (boot_frame)
+	if (frame >= 2) {
+		struct system_status status = {
+			.boot = frame == 2 ? BOOT_STARTED : BOOT_TIMEOUT,
+			.ssh = frame == 2 ? 1 : 0,
+			.address = "",
+			.medium = "EMMC",
+		};
+		if (frame == 2)
+			strcpy(status.address, "10.0.0.10");
+		draw_status(&c, &bg, &status);
+	} else if (frame)
 		draw_boot_frame(&c, &bg, 5.2, -1.0);
 	else
 		draw_test_frame(&c);
@@ -1260,8 +1557,8 @@ static int render_ppm(const char *path, bool boot_frame)
 static void usage(const char *name)
 {
 	fprintf(stderr,
-		"usage: %s --boot|--demo|--test|--retrain|--shutdown|--info|--selftest\n"
-		"       %s --render-test|--render-boot FILE.ppm\n",
+		"usage: %s --watch|--boot|--demo|--test|--shutdown|--info|--status|--selftest\n"
+		"       %s --render-test|--render-boot|--render-status|--render-timeout FILE.ppm\n",
 		name, name);
 }
 
@@ -1270,6 +1567,7 @@ int main(int argc, char **argv)
 	framebuffer_t fb;
 	const char *mode;
 	struct sigaction sa;
+	int master_fd = -1;
 	int rc;
 
 	if (argc == 3) {
@@ -1277,6 +1575,10 @@ int main(int argc, char **argv)
 			return render_ppm(argv[2], false);
 		if (strcmp(argv[1], "--render-boot") == 0)
 			return render_ppm(argv[2], true);
+		if (strcmp(argv[1], "--render-status") == 0)
+			return render_ppm(argv[2], 2);
+		if (strcmp(argv[1], "--render-timeout") == 0)
+			return render_ppm(argv[2], 3);
 		usage(argv[0]);
 		return 2;
 	}
@@ -1287,24 +1589,53 @@ int main(int argc, char **argv)
 	mode = argv[1];
 	if (strcmp(mode, "--selftest") == 0)
 		return selftest();
+	if (strcmp(mode, "--status") == 0) {
+		struct system_status status;
+		double uptime = 0.0;
+		FILE *file = fopen("/proc/uptime", "re");
+		if (file) {
+			if (fscanf(file, "%lf", &uptime) != 1)
+				uptime = 0.0;
+			fclose(file);
+		}
+		read_system_status(&status, uptime);
+		printf("%s\nmedium=%s\nipv4=%s\nssh=%s\n",
+		       boot_state_label(status.boot), status.medium,
+		       status.address[0] ? status.address : "offline",
+		       status.ssh > 0 ? "active" :
+		       status.ssh == 0 ? "inactive" : "unknown");
+		return 0;
+	}
 	if (strcmp(mode, "--info") != 0 && strcmp(mode, "--test") != 0 &&
-	    strcmp(mode, "--boot") != 0 && strcmp(mode, "--demo") != 0 &&
-	    strcmp(mode, "--retrain") != 0 &&
+	    strcmp(mode, "--boot") != 0 && strcmp(mode, "--watch") != 0 &&
+	    strcmp(mode, "--demo") != 0 &&
 	    strcmp(mode, "--shutdown") != 0) {
 		usage(argv[0]);
 		return 2;
 	}
-	if (strcmp(mode, "--retrain") == 0)
-		return drm_force_modeset() == 0 ? 0 : 1;
-	if (strcmp(mode, "--boot") == 0 || strcmp(mode, "--demo") == 0) {
-		wait_for_dp_mux();
-		if (drm_force_modeset() < 0)
-			fprintf(stderr, "boot splash: continuing without retrain\n");
-		usleep(100000);
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = on_signal;
+	sigaction(SIGINT, &sa, NULL);
+	sigaction(SIGTERM, &sa, NULL);
+	sigaction(SIGHUP, &sa, NULL);
+	if (strcmp(mode, "--watch") == 0 || strcmp(mode, "--boot") == 0 ||
+	    strcmp(mode, "--demo") == 0 || strcmp(mode, "--test") == 0)
+		return run_watch(mode);
+	if (strcmp(mode, "--info") != 0) {
+		master_fd = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
+		if (master_fd < 0 ||
+		    drm_ioctl(master_fd, DRM_IOCTL_SET_MASTER, NULL) < 0) {
+			fprintf(stderr, "display: another client owns DRM; not drawing\n");
+			if (master_fd >= 0)
+				close(master_fd);
+			return 1;
+		}
 	}
 	if (open_framebuffer(&fb) < 0) {
 		fprintf(stderr, "%s: cannot open /dev/fb0: %s\n", argv[0],
 			strerror(errno));
+		if (master_fd >= 0)
+			close(master_fd);
 		return 1;
 	}
 	if (strcmp(mode, "--info") == 0) {
@@ -1312,17 +1643,11 @@ int main(int argc, char **argv)
 		close_framebuffer(&fb);
 		return 0;
 	}
-	memset(&sa, 0, sizeof(sa));
-	sa.sa_handler = on_signal;
-	sigaction(SIGINT, &sa, NULL);
-	sigaction(SIGTERM, &sa, NULL);
-	sigaction(SIGHUP, &sa, NULL);
-	if (strcmp(mode, "--test") == 0)
-		rc = run_test(&fb);
-	else if (strcmp(mode, "--boot") == 0 || strcmp(mode, "--demo") == 0)
-		rc = run_boot(&fb, strcmp(mode, "--demo") == 0);
-	else
-		rc = run_shutdown(&fb);
+	rc = run_shutdown(&fb);
 	close_framebuffer(&fb);
+	if (master_fd >= 0) {
+		drm_ioctl(master_fd, DRM_IOCTL_DROP_MASTER, NULL);
+		close(master_fd);
+	}
 	return rc;
 }
