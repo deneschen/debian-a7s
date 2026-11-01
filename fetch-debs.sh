@@ -44,7 +44,10 @@ PKGS=(
   systemd systemd-sysv
   udev kmod
   sudo openssh-server
-  iproute2 iputils-ping isc-dhcp-client
+  iproute2 iputils-ping
+  # dhclient times leases on the wall clock; the NTP step after boot (no RTC
+  # battery) then drops the address.  dhcpcd uses the monotonic clock.
+  dhcpcd-base
   bluez iw rfkill wpasupplicant wireless-regdb
   ca-certificates vim-tiny less wget
   locales dbus ifupdown netbase procps nano

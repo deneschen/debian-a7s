@@ -26,6 +26,7 @@ messagebus:x:100:107::/nonexistent:/usr/sbin/nologin
 sshd:x:101:65534::/run/sshd:/usr/sbin/nologin
 systemd-network:x:102:103:systemd Network Management:/:/usr/sbin/nologin
 systemd-timesync:x:103:104:systemd Time Synchronization:/:/usr/sbin/nologin
+dhcpcd:x:104:65534:DHCP Client Daemon:/usr/lib/dhcpcd:/bin/false
 debian:x:1000:1000:Debian User:/home/debian:/bin/bash
 EOF
 cat >>"$R/etc/group" <<'EOF'
@@ -78,6 +79,7 @@ grep -q '^adm:\*:4:debian$' "$R/etc/group"
   echo "sshd:*:20000:0:99999:7:::"
   echo "systemd-network:*:20000:0:99999:7:::"
   echo "systemd-timesync:*:20000:0:99999:7:::"
+  echo "dhcpcd:*:20000:0:99999:7:::"
   echo "debian:${DEB_HASH}:20000:0:99999:7:::"
 } >"$R/etc/shadow"
 chmod 640 "$R/etc/shadow"
@@ -108,6 +110,20 @@ for aic_fw in \
   fw_patch_table_8800d80_u02.bin \
   lmacfw_rf_8800d80_u02.bin; do
   test -s "$R/lib/firmware/aic8800D80/$aic_fw"
+done
+
+# Match what dhclient did under ifupdown:
+#  - clientid: MAC-based client ID, so the router keeps the same lease
+#  - background: ifup returns at once; an unplugged eth0 otherwise waits 30 s
+#    and logs "timed out" at error priority
+#  - ipv4only: ifupdown only asked for IPv4 ("inet dhcp")
+test -f "$R/etc/dhcpcd.conf"
+sed -i 's/^duid$/clientid/' "$R/etc/dhcpcd.conf"
+for opt in background ipv4only; do
+  grep -qx "$opt" "$R/etc/dhcpcd.conf" || sed -i "/^clientid$/a $opt" "$R/etc/dhcpcd.conf"
+done
+for opt in clientid background ipv4only; do
+  grep -qx "$opt" "$R/etc/dhcpcd.conf"
 done
 
 # Package extraction does not run maintainer scripts, so enable BlueZ's

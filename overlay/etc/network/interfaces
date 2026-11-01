@@ -14,7 +14,7 @@ iface end0 inet dhcp
 
 # AIC8800D80 (Quectel FCU760K) Wi-Fi. The interface name is kept as wlan0
 # by "net.ifnames=0"; association is handled by wpa_supplicant through the
-# wpasupplicant ifupdown hook, then dhclient obtains the lease.
+# wpasupplicant ifupdown hook, then dhcpcd obtains the lease.
 allow-hotplug wlan0
 iface wlan0 inet dhcp
     wpa-conf /etc/wpa_supplicant/wpa_supplicant-wlan0.conf

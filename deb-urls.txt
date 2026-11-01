@@ -3,7 +3,6 @@ http://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12%2bdeb13u4_arm64.deb
 http://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb libgcc-s1_14.2.0-19_arm64.deb
 http://deb.debian.org/debian/pool/main/m/mawk/mawk_1.3.4.20250131-1_arm64.deb mawk_1.3.4.20250131-1_arm64.deb
 http://deb.debian.org/debian/pool/main/b/base-files/base-files_13.8%2bdeb13u7_arm64.deb base-files_13.8%2bdeb13u7_arm64.deb
-http://deb.debian.org/debian/pool/main/d/debianutils/debianutils_5.23.2_arm64.deb debianutils_5.23.2_arm64.deb
 http://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-6_arm64.deb libbz2-1.0_1.0.8-6_arm64.deb
 http://deb.debian.org/debian/pool/main/x/xz-utils/liblzma5_5.8.1-1%2bdeb13u1_arm64.deb liblzma5_5.8.1-1%2bdeb13u1_arm64.deb
 http://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.1.0-2%2bb1_arm64.deb libmd0_1.1.0-2%2bb1_arm64.deb
@@ -114,6 +113,7 @@ http://deb.debian.org/debian/pool/main/p/python3.13/python3.13_3.13.5-2%2bdeb13u
 http://deb.debian.org/debian/pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_arm64.deb libpython3-stdlib_3.13.5-1_arm64.deb
 http://deb.debian.org/debian/pool/main/p/python3-defaults/python3_3.13.5-1_arm64.deb python3_3.13.5-1_arm64.deb
 http://deb.debian.org/debian/pool/main/s/sudo/sudo_1.9.16p2-3%2bdeb13u2_arm64.deb sudo_1.9.16p2-3%2bdeb13u2_arm64.deb
+http://deb.debian.org/debian/pool/main/d/dhcpcd/dhcpcd-base_10.1.0-11%2bdeb13u4_arm64.deb dhcpcd-base_10.1.0-11%2bdeb13u4_arm64.deb
 http://deb.debian.org/debian/pool/main/u/util-linux/libfdisk1_2.41.5-0%2bdeb13u1_arm64.deb libfdisk1_2.41.5-0%2bdeb13u1_arm64.deb
 http://deb.debian.org/debian/pool/main/u/util-linux/fdisk_2.41.5-0%2bdeb13u1_arm64.deb fdisk_2.41.5-0%2bdeb13u1_arm64.deb
 http://deb.debian.org/debian/pool/main/e/elfutils/libelf1t64_0.192-4_arm64.deb libelf1t64_0.192-4_arm64.deb
@@ -139,7 +139,11 @@ http://deb.debian.org/debian/pool/main/b/bash-completion/bash-completion_2.16.0-
 http://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.7-1%7edeb13u2_arm64.deb openssl_3.5.7-1%7edeb13u2_arm64.deb
 http://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419_all.deb ca-certificates_20250419_all.deb
 http://deb.debian.org/debian/pool/main/g/glibc/libc-l10n_2.41-12%2bdeb13u4_all.deb libc-l10n_2.41-12%2bdeb13u4_all.deb
+http://deb.debian.org/debian/pool/main/s/systemd/libpam-systemd_257.13-1%7edeb13u1_arm64.deb libpam-systemd_257.13-1%7edeb13u1_arm64.deb
 http://deb.debian.org/debian/pool/main/g/glibc/locales_2.41-12%2bdeb13u4_all.deb locales_2.41-12%2bdeb13u4_all.deb
+http://deb.debian.org/debian/pool/main/p/pci.ids/pci.ids_0.0%7e2025.06.09-1_all.deb pci.ids_0.0%7e2025.06.09-1_all.deb
+http://deb.debian.org/debian/pool/main/p/pciutils/libpci3_3.13.0-2_arm64.deb libpci3_3.13.0-2_arm64.deb
+http://deb.debian.org/debian/pool/main/p/pciutils/pciutils_3.13.0-2_arm64.deb pciutils_3.13.0-2_arm64.deb
 http://deb.debian.org/debian/pool/main/s/systemd/systemd-timesyncd_257.13-1%7edeb13u1_arm64.deb systemd-timesyncd_257.13-1%7edeb13u1_arm64.deb
 http://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.25.5-3_arm64.deb libp11-kit0_0.25.5-3_arm64.deb
 http://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2%2bdeb13u1_arm64.deb libtasn1-6_4.20.0-2%2bdeb13u1_arm64.deb
@@ -148,12 +152,17 @@ http://deb.debian.org/debian/pool/main/libp/libpsl/libpsl5t64_0.21.2-1.1%2bb1_ar
 http://deb.debian.org/debian/pool/main/w/wget/wget_1.25.0-2_arm64.deb wget_1.25.0-2_arm64.deb
 http://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2-data_1.2.14-1%2bdeb13u1_all.deb libasound2-data_1.2.14-1%2bdeb13u1_all.deb
 http://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2t64_1.2.14-1%2bdeb13u1_arm64.deb libasound2t64_1.2.14-1%2bdeb13u1_arm64.deb
+http://deb.debian.org/debian/pool/main/a/alsa-lib/libatopology2t64_1.2.14-1%2bdeb13u1_arm64.deb libatopology2t64_1.2.14-1%2bdeb13u1_arm64.deb
+http://deb.debian.org/debian/pool/main/g/gcc-14/libgomp1_14.2.0-19_arm64.deb libgomp1_14.2.0-19_arm64.deb
+http://deb.debian.org/debian/pool/main/f/fftw3/libfftw3-single3_3.3.10-2%2bb1_arm64.deb libfftw3-single3_3.3.10-2%2bb1_arm64.deb
+http://deb.debian.org/debian/pool/main/libs/libsamplerate/libsamplerate0_0.2.2-4%2bb2_arm64.deb libsamplerate0_0.2.2-4%2bb2_arm64.deb
+http://deb.debian.org/debian/pool/main/a/alsa-utils/alsa-utils_1.2.14-1_arm64.deb alsa-utils_1.2.14-1_arm64.deb
 http://deb.debian.org/debian/pool/main/e/elfutils/libdw1t64_0.192-4_arm64.deb libdw1t64_0.192-4_arm64.deb
 http://deb.debian.org/debian/pool/main/g/gcc-14/libatomic1_14.2.0-19_arm64.deb libatomic1_14.2.0-19_arm64.deb
 http://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3%7edeb13u5_arm64.deb libglib2.0-0t64_2.84.4-3%7edeb13u5_arm64.deb
 http://deb.debian.org/debian/pool/main/b/bluez/bluez_5.82-1.1_arm64.deb bluez_5.82-1.1_arm64.deb
 http://deb.debian.org/debian/pool/main/c/cloud-utils/cloud-guest-utils_0.33-1_all.deb cloud-guest-utils_0.33-1_all.deb
-http://deb.debian.org/debian/pool/main/i/isc-dhcp/isc-dhcp-client_4.4.3-P1-8_arm64.deb isc-dhcp-client_4.4.3-P1-8_arm64.deb
+http://deb.debian.org/debian/pool/main/e/ethtool/ethtool_6.14.2-1_arm64.deb ethtool_6.14.2-1_arm64.deb
 http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-3-200_3.7.0-2_arm64.deb libnl-3-200_3.7.0-2_arm64.deb
 http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-genl-3-200_3.7.0-2_arm64.deb libnl-genl-3-200_3.7.0-2_arm64.deb
 http://deb.debian.org/debian/pool/main/i/iw/iw_6.9-1%2bb1_arm64.deb iw_6.9-1%2bb1_arm64.deb
@@ -161,6 +170,7 @@ http://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-common_2.4.124-2_all.d
 http://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.124-2_arm64.deb libdrm2_2.4.124-2_arm64.deb
 http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-route-3-200_3.7.0-2_arm64.deb libnl-route-3-200_3.7.0-2_arm64.deb
 http://deb.debian.org/debian/pool/main/p/pcsc-lite/libpcsclite1_2.3.3-1_arm64.deb libpcsclite1_2.3.3-1_arm64.deb
+http://deb.debian.org/debian/pool/main/libu/libusb-1.0/libusb-1.0-0_1.0.28-1_arm64.deb libusb-1.0-0_1.0.28-1_arm64.deb
 http://deb.debian.org/debian/pool/main/libx/libxau/libxau6_1.0.11-1_arm64.deb libxau6_1.0.11-1_arm64.deb
 http://deb.debian.org/debian/pool/main/libx/libxdmcp/libxdmcp6_1.1.5-1_arm64.deb libxdmcp6_1.1.5-1_arm64.deb
 http://deb.debian.org/debian/pool/main/libx/libxcb/libxcb1_1.17.0-2%2bb1_arm64.deb libxcb1_1.17.0-2%2bb1_arm64.deb
@@ -176,5 +186,6 @@ http://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-sync1_1.17.0-2%2bb1_ar
 http://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2%2bb1_arm64.deb libxcb-xfixes0_1.17.0-2%2bb1_arm64.deb
 http://deb.debian.org/debian/pool/main/libx/libxshmfence/libxshmfence1_1.3.3-1_arm64.deb libxshmfence1_1.3.3-1_arm64.deb
 http://deb.debian.org/debian/pool/main/u/util-linux/rfkill_2.41.5-0%2bdeb13u1_arm64.deb rfkill_2.41.5-0%2bdeb13u1_arm64.deb
+http://deb.debian.org/debian/pool/main/u/usbutils/usbutils_018-2_arm64.deb usbutils_018-2_arm64.deb
 http://deb.debian.org/debian/pool/main/w/wireless-regdb/wireless-regdb_2026.05.30-1%7edeb13u1_all.deb wireless-regdb_2026.05.30-1%7edeb13u1_all.deb
 http://deb.debian.org/debian/pool/main/w/wpa/wpasupplicant_2.10-24_arm64.deb wpasupplicant_2.10-24_arm64.deb

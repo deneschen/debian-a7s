@@ -3,92 +3,94 @@ Building dependency tree...
 Solving dependencies...
 The following additional packages will be installed:
   base-files base-passwd dbus-bin dbus-daemon dbus-session-bus-common
-  dbus-system-bus-common debconf debian-archive-keyring debianutils dpkg fdisk
-  gcc-14-base init-system-helpers libacl1 libapparmor1 libapt-pkg7.0
-  libasound2-data libasound2t64 libatomic1 libattr1 libaudit-common libaudit1
+  dbus-system-bus-common debconf debian-archive-keyring dpkg fdisk gcc-14-base
+  init-system-helpers libacl1 libapparmor1 libapt-pkg7.0 libasound2-data
+  libasound2t64 libatomic1 libatopology2t64 libattr1 libaudit-common libaudit1
   libblkid1 libbpf1 libbsd0 libbz2-1.0 libc-bin libc-l10n libc6 libcap-ng0
   libcap2 libcap2-bin libcbor0.10 libcom-err2 libcrypt1 libdb5.3t64
   libdbus-1-3 libdebconfclient0 libdrm-common libdw1t64 libedit2 libelf1t64
-  libexpat1 libext2fs2t64 libfdisk1 libffi8 libfido2-1 libgcc-s1
-  libglib2.0-0t64 libgmp10 libgnutls30t64 libgssapi-krb5-2 libhogweed6t64
-  libidn2-0 libk5crypto3 libkeyutils1 libkmod2 libkrb5-3 libkrb5support0
-  liblz4-1 liblzma5 libmd0 libmnl0 libmount1 libncursesw6 libnettle8t64
-  libnl-3-200 libnl-genl-3-200 libnl-route-3-200 libp11-kit0 libpam-modules
-  libpam-modules-bin libpam-runtime libpam0g libpcre2-8-0 libpcsclite1
-  libproc2-0 libpsl5t64 libpython3-stdlib libpython3.13-minimal
-  libpython3.13-stdlib libreadline8t64 libseccomp2 libselinux1
-  libsemanage-common libsemanage2 libsepol2 libsmartcols1 libsqlite3-0 libss2
-  libssl3t64 libstdc++6 libsystemd-shared libsystemd0 libtasn1-6
-  libtext-charwidth-perl libtext-wrapi18n-perl libtinfo6 libtirpc-common
-  libtirpc3t64 libudev1 libunistring5 libuuid1 libwrap0 libwtmpdb0 libx11-data
-  libxau6 libxdmcp6 libxtables12 libxxhash0 libzstd1 login.defs logsave
-  lsb-base mawk media-types mount openssh-client openssh-sftp-server openssl
-  openssl-provider-legacy perl-base python3-minimal python3.13
-  python3.13-minimal readline-common runit-helper sensible-utils sqv
-  sysvinit-utils tar tzdata ucf vim-common zlib1g
+  libexpat1 libext2fs2t64 libfdisk1 libffi8 libfftw3-single3 libfido2-1
+  libgcc-s1 libglib2.0-0t64 libgmp10 libgnutls30t64 libgomp1 libgssapi-krb5-2
+  libhogweed6t64 libidn2-0 libk5crypto3 libkeyutils1 libkmod2 libkrb5-3
+  libkrb5support0 liblz4-1 liblzma5 libmd0 libmnl0 libmount1 libncursesw6
+  libnettle8t64 libnl-3-200 libnl-genl-3-200 libnl-route-3-200 libp11-kit0
+  libpam-modules libpam-modules-bin libpam-runtime libpam0g libpci3
+  libpcre2-8-0 libpcsclite1 libproc2-0 libpsl5t64 libpython3-stdlib
+  libpython3.13-minimal libpython3.13-stdlib libreadline8t64 libsamplerate0
+  libseccomp2 libselinux1 libsemanage-common libsemanage2 libsepol2
+  libsmartcols1 libsqlite3-0 libss2 libssl3t64 libstdc++6 libsystemd-shared
+  libsystemd0 libtasn1-6 libtext-charwidth-perl libtext-wrapi18n-perl
+  libtinfo6 libtirpc-common libtirpc3t64 libudev1 libunistring5 libusb-1.0-0
+  libuuid1 libwrap0 libwtmpdb0 libx11-data libxau6 libxdmcp6 libxtables12
+  libxxhash0 libzstd1 login.defs logsave lsb-base mawk media-types mount
+  openssh-client openssh-sftp-server openssl openssl-provider-legacy pci.ids
+  perl-base python3-minimal python3.13 python3.13-minimal readline-common
+  runit-helper sensible-utils sqv sysvinit-utils tar tzdata ucf vim-common
+  zlib1g
 Suggested packages:
-  liblocale-gettext-perl perl cron quota apt-doc aptitude | synaptic | wajig
-  dpkg-dev gnupg | gnupg2 | gnupg1 powermgmt-base pulseaudio-module-bluetooth
-  cloud-init default-dbus-session-bus | dbus-session-bus debconf-doc
-  debconf-kde-helper debconf-utils libgtk3-perl libnet-ldap-perl
-  libterm-readline-gnu-perl whiptail | dialog debsig-verify gpart parted
-  fuse2fs e2fsck-static libarchive13t64 ppp rdnssd resolvconf avahi-autoipd
-  isc-dhcp-client-ddns alsa-utils libasound2-plugins glibc-doc libnss-nis
-  libnss-nisplus low-memory-monitor gnutls-bin krb5-doc krb5-user
-  cryptsetup-bin libpam-doc pcscd libcryptsetup12 libgcrypt20 libip4tc2
-  libpwquality1 libqrencode4 libtss2-rc0t64 uuid-runtime nfs-common hunspell
-  keychain libpam-ssh monkeysphere ssh-askpass molly-guard ufw python3-doc
-  python3-tk python3-venv python3.13-venv python3.13-doc binutils
-  binfmt-support readline-doc systemd-container systemd-homed systemd-userdbd
-  systemd-boot systemd-resolved systemd-repart libtss2-tcti-device0 polkitd
-  bzip2 ncompress xz-utils tar-scripts tar-doc indent wpagui
+  liblocale-gettext-perl perl cron quota dialog apt-doc aptitude | synaptic
+  | wajig dpkg-dev gnupg | gnupg2 | gnupg1 powermgmt-base
+  pulseaudio-module-bluetooth cloud-init default-dbus-session-bus
+  | dbus-session-bus debconf-doc debconf-kde-helper debconf-utils libgtk3-perl
+  libnet-ldap-perl libterm-readline-gnu-perl whiptail | dialog openresolv
+  | resolvconf | systemd-resolved debsig-verify gpart parted fuse2fs
+  e2fsck-static libarchive13t64 ppp rdnssd libasound2-plugins glibc-doc
+  libnss-nis libnss-nisplus libfftw3-bin libfftw3-dev low-memory-monitor
+  gnutls-bin krb5-doc krb5-user cryptsetup-bin libcryptsetup12 libtss2-rc0t64
+  libpam-doc pcscd libgcrypt20 libip4tc2 libpwquality1 libqrencode4
+  uuid-runtime nfs-common hunspell keychain libpam-ssh monkeysphere
+  ssh-askpass molly-guard ufw bzip2 python3-doc python3-tk python3-venv
+  python3.13-venv python3.13-doc binutils binfmt-support readline-doc
+  systemd-container systemd-homed systemd-userdbd systemd-boot
+  systemd-resolved systemd-repart libtss2-tcti-device0 polkitd ncompress
+  xz-utils tar-scripts tar-doc usbutils-py indent wpagui
   libengine-pkcs11-openssl
 Recommended packages:
-  gdisk debconf-i18n e2fsprogs-l10n linux-sysctl-defaults isc-dhcp-common
-  alsa-ucm-conf alsa-topology-conf manpages libpam-cap libglib2.0-data
-  shared-mime-info xdg-user-dirs krb5-locales libgpm2 publicsuffix xauth
-  default-logind | logind | libpam-systemd ncurses-term psmisc
-  systemd-cryptsetup libpam-systemd libnss-systemd xxd
+  gdisk debconf-i18n e2fsprogs-l10n linux-sysctl-defaults alsa-ucm-conf
+  alsa-topology-conf manpages libpam-cap libglib2.0-data shared-mime-info
+  xdg-user-dirs krb5-locales libgpm2 dbus-user-session publicsuffix xauth
+  ncurses-term psmisc systemd-cryptsetup libnss-systemd xxd
 The following NEW packages will be installed:
-  adduser apt base-files base-passwd bash-completion bluez ca-certificates
-  cloud-guest-utils dbus dbus-bin dbus-daemon dbus-session-bus-common
-  dbus-system-bus-common debconf debian-archive-keyring debianutils dpkg
-  e2fsprogs fdisk gcc-14-base ifupdown init-system-helpers iproute2
-  iputils-ping isc-dhcp-client iw kmod less libacl1 libapparmor1 libapt-pkg7.0
-  libasound2-data libasound2t64 libatomic1 libattr1 libaudit-common libaudit1
-  libblkid1 libbpf1 libbsd0 libbz2-1.0 libc-bin libc-l10n libc6 libcap-ng0
-  libcap2 libcap2-bin libcbor0.10 libcom-err2 libcrypt1 libdb5.3t64
-  libdbus-1-3 libdebconfclient0 libdrm-common libdrm2 libdw1t64 libedit2
-  libelf1t64 libexpat1 libext2fs2t64 libfdisk1 libffi8 libfido2-1 libgcc-s1
-  libglib2.0-0t64 libgmp10 libgnutls30t64 libgssapi-krb5-2 libhogweed6t64
-  libidn2-0 libk5crypto3 libkeyutils1 libkmod2 libkrb5-3 libkrb5support0
-  liblz4-1 liblzma5 libmd0 libmnl0 libmount1 libncursesw6 libnettle8t64
-  libnl-3-200 libnl-genl-3-200 libnl-route-3-200 libp11-kit0 libpam-modules
-  libpam-modules-bin libpam-runtime libpam0g libpcre2-8-0 libpcsclite1
-  libproc2-0 libpsl5t64 libpython3-stdlib libpython3.13-minimal
-  libpython3.13-stdlib libreadline8t64 libseccomp2 libselinux1
-  libsemanage-common libsemanage2 libsepol2 libsmartcols1 libsqlite3-0 libss2
-  libssl3t64 libstdc++6 libsystemd-shared libsystemd0 libtasn1-6
-  libtext-charwidth-perl libtext-wrapi18n-perl libtinfo6 libtirpc-common
-  libtirpc3t64 libudev1 libunistring5 libuuid1 libwrap0 libwtmpdb0 libx11-6
-  libx11-data libx11-xcb1 libxau6 libxcb-dri2-0 libxcb-dri3-0 libxcb-present0
-  libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb1 libxdmcp6
-  libxshmfence1 libxtables12 libxxhash0 libzstd1 locales login login.defs
-  logsave lsb-base mawk media-types mount nano netbase openssh-client
-  openssh-server openssh-sftp-server openssl openssl-provider-legacy passwd
+  adduser alsa-utils apt base-files base-passwd bash-completion bluez
+  ca-certificates cloud-guest-utils dbus dbus-bin dbus-daemon
+  dbus-session-bus-common dbus-system-bus-common debconf
+  debian-archive-keyring dhcpcd-base dpkg e2fsprogs ethtool fdisk gcc-14-base
+  ifupdown init-system-helpers iproute2 iputils-ping iw kmod less libacl1
+  libapparmor1 libapt-pkg7.0 libasound2-data libasound2t64 libatomic1
+  libatopology2t64 libattr1 libaudit-common libaudit1 libblkid1 libbpf1
+  libbsd0 libbz2-1.0 libc-bin libc-l10n libc6 libcap-ng0 libcap2 libcap2-bin
+  libcbor0.10 libcom-err2 libcrypt1 libdb5.3t64 libdbus-1-3 libdebconfclient0
+  libdrm-common libdrm2 libdw1t64 libedit2 libelf1t64 libexpat1 libext2fs2t64
+  libfdisk1 libffi8 libfftw3-single3 libfido2-1 libgcc-s1 libglib2.0-0t64
+  libgmp10 libgnutls30t64 libgomp1 libgssapi-krb5-2 libhogweed6t64 libidn2-0
+  libk5crypto3 libkeyutils1 libkmod2 libkrb5-3 libkrb5support0 liblz4-1
+  liblzma5 libmd0 libmnl0 libmount1 libncursesw6 libnettle8t64 libnl-3-200
+  libnl-genl-3-200 libnl-route-3-200 libp11-kit0 libpam-modules
+  libpam-modules-bin libpam-runtime libpam-systemd libpam0g libpci3
+  libpcre2-8-0 libpcsclite1 libproc2-0 libpsl5t64 libpython3-stdlib
+  libpython3.13-minimal libpython3.13-stdlib libreadline8t64 libsamplerate0
+  libseccomp2 libselinux1 libsemanage-common libsemanage2 libsepol2
+  libsmartcols1 libsqlite3-0 libss2 libssl3t64 libstdc++6 libsystemd-shared
+  libsystemd0 libtasn1-6 libtext-charwidth-perl libtext-wrapi18n-perl
+  libtinfo6 libtirpc-common libtirpc3t64 libudev1 libunistring5 libusb-1.0-0
+  libuuid1 libwrap0 libwtmpdb0 libx11-6 libx11-data libx11-xcb1 libxau6
+  libxcb-dri2-0 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0
+  libxcb-sync1 libxcb-xfixes0 libxcb1 libxdmcp6 libxshmfence1 libxtables12
+  libxxhash0 libzstd1 locales login login.defs logsave lsb-base mawk
+  media-types mount nano netbase openssh-client openssh-server
+  openssh-sftp-server openssl openssl-provider-legacy passwd pci.ids pciutils
   perl-base procps python3 python3-minimal python3.13 python3.13-minimal
   readline-common rfkill runit-helper sensible-utils sqv sudo systemd
-  systemd-sysv systemd-timesyncd sysvinit-utils tar tzdata ucf udev vim-common
-  vim-tiny wget wireless-regdb wpasupplicant zlib1g
-0 upgraded, 180 newly installed, 0 to remove and 0 not upgraded.
-Need to get 65.2 MB of archives.
-After this operation, 269 MB of additional disk space will be used.
+  systemd-sysv systemd-timesyncd sysvinit-utils tar tzdata ucf udev usbutils
+  vim-common vim-tiny wget wireless-regdb wpasupplicant zlib1g
+0 upgraded, 191 newly installed, 0 to remove and 0 not upgraded.
+Need to get 68.1 MB of archives.
+After this operation, 277 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/g/gcc-14/gcc-14-base_14.2.0-19_arm64.deb' gcc-14-base_14.2.0-19_arm64.deb 49444 MD5Sum:997abac31f8022d31dcda6d27ab7aa1e
 'http://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12%2bdeb13u4_arm64.deb' libc6_2.41-12+deb13u4_arm64.deb 2483572 MD5Sum:52dfbf15cfc7959c048a3a01d8742c48
 'http://deb.debian.org/debian/pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb' libgcc-s1_14.2.0-19_arm64.deb 54104 MD5Sum:473debe834d7b77ff74483d6f3fdbd76
 'http://deb.debian.org/debian/pool/main/m/mawk/mawk_1.3.4.20250131-1_arm64.deb' mawk_1.3.4.20250131-1_arm64.deb 133820 MD5Sum:47cd68bdaf2ade91f27a2fc1ffd9c313
 'http://deb.debian.org/debian/pool/main/b/base-files/base-files_13.8%2bdeb13u7_arm64.deb' base-files_13.8+deb13u7_arm64.deb 88244 MD5Sum:06f89b26a1368241bc4abfe0149d03cf
-'http://deb.debian.org/debian/pool/main/d/debianutils/debianutils_5.23.2_arm64.deb' debianutils_5.23.2_arm64.deb 92412 MD5Sum:b0919e377c0a37de5fcc48aae17e7f5a
 'http://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-6_arm64.deb' libbz2-1.0_1.0.8-6_arm64.deb 37772 MD5Sum:86ba0d08aa1c87b5ee5dc455b72b5c8d
 'http://deb.debian.org/debian/pool/main/x/xz-utils/liblzma5_5.8.1-1%2bdeb13u1_arm64.deb' liblzma5_5.8.1-1+deb13u1_arm64.deb 302720 MD5Sum:442ae1a890e7c5eb5d63a82bed5bff98
 'http://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.1.0-2%2bb1_arm64.deb' libmd0_1.1.0-2+b1_arm64.deb 33664 MD5Sum:dff2532846e38b6debcf9b0d6927c826
@@ -199,6 +201,7 @@ After this operation, 269 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/p/python3-defaults/libpython3-stdlib_3.13.5-1_arm64.deb' libpython3-stdlib_3.13.5-1_arm64.deb 10180 MD5Sum:37bda3e635c0316f2ab6826013f45c41
 'http://deb.debian.org/debian/pool/main/p/python3-defaults/python3_3.13.5-1_arm64.deb' python3_3.13.5-1_arm64.deb 28244 MD5Sum:e0dc793adc765e706ee1f5eb029c7197
 'http://deb.debian.org/debian/pool/main/s/sudo/sudo_1.9.16p2-3%2bdeb13u2_arm64.deb' sudo_1.9.16p2-3+deb13u2_arm64.deb 1991796 MD5Sum:d3e14522afb0b98e3281a09d52a97029
+'http://deb.debian.org/debian/pool/main/d/dhcpcd/dhcpcd-base_10.1.0-11%2bdeb13u4_arm64.deb' dhcpcd-base_1%3a10.1.0-11+deb13u4_arm64.deb 187532 MD5Sum:0b22d9a47ecba74029dcab53f366a3a7
 'http://deb.debian.org/debian/pool/main/u/util-linux/libfdisk1_2.41.5-0%2bdeb13u1_arm64.deb' libfdisk1_2.41.5-0+deb13u1_arm64.deb 202152 MD5Sum:f8b1a640100056a6c74033f28b65d494
 'http://deb.debian.org/debian/pool/main/u/util-linux/fdisk_2.41.5-0%2bdeb13u1_arm64.deb' fdisk_2.41.5-0+deb13u1_arm64.deb 155612 MD5Sum:612ddb75bf8bf95595e0dfa88240d1d0
 'http://deb.debian.org/debian/pool/main/e/elfutils/libelf1t64_0.192-4_arm64.deb' libelf1t64_0.192-4_arm64.deb 189080 MD5Sum:a615a526a971d5ff78073b6bc4f5466a
@@ -224,7 +227,11 @@ After this operation, 269 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/o/openssl/openssl_3.5.7-1%7edeb13u2_arm64.deb' openssl_3.5.7-1~deb13u2_arm64.deb 1472236 MD5Sum:61c64a8b14eb1abd1127ba6d2346d895
 'http://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419_all.deb' ca-certificates_20250419_all.deb 161704 MD5Sum:ea04777e0779a9e36b0a13bac0e61b4b
 'http://deb.debian.org/debian/pool/main/g/glibc/libc-l10n_2.41-12%2bdeb13u4_all.deb' libc-l10n_2.41-12+deb13u4_all.deb 740236 MD5Sum:fc4125472f7df10f22248c2ea54e1b0f
+'http://deb.debian.org/debian/pool/main/s/systemd/libpam-systemd_257.13-1%7edeb13u1_arm64.deb' libpam-systemd_257.13-1~deb13u1_arm64.deb 275788 MD5Sum:adfe7f2efa38c4b2a458686cd36aec8f
 'http://deb.debian.org/debian/pool/main/g/glibc/locales_2.41-12%2bdeb13u4_all.deb' locales_2.41-12+deb13u4_all.deb 3931296 MD5Sum:144eb6992ea37ca086c1c53ceafe4fb3
+'http://deb.debian.org/debian/pool/main/p/pci.ids/pci.ids_0.0%7e2025.06.09-1_all.deb' pci.ids_0.0~2025.06.09-1_all.deb 269172 MD5Sum:383bd7de0214cd8689d3f74d825b1818
+'http://deb.debian.org/debian/pool/main/p/pciutils/libpci3_3.13.0-2_arm64.deb' libpci3_1%3a3.13.0-2_arm64.deb 71808 MD5Sum:deebac0ac58f700613e15f569e6626a2
+'http://deb.debian.org/debian/pool/main/p/pciutils/pciutils_3.13.0-2_arm64.deb' pciutils_1%3a3.13.0-2_arm64.deb 122800 MD5Sum:00f1025bce6863e5d5873ed479970fa5
 'http://deb.debian.org/debian/pool/main/s/systemd/systemd-timesyncd_257.13-1%7edeb13u1_arm64.deb' systemd-timesyncd_257.13-1~deb13u1_arm64.deb 91460 MD5Sum:f35bcb02f264072e364f4c9181eeecbd
 'http://deb.debian.org/debian/pool/main/p/p11-kit/libp11-kit0_0.25.5-3_arm64.deb' libp11-kit0_0.25.5-3_arm64.deb 409108 MD5Sum:dbdc6253bb9c19bfbebfe3a6ec145153
 'http://deb.debian.org/debian/pool/main/libt/libtasn1-6/libtasn1-6_4.20.0-2%2bdeb13u1_arm64.deb' libtasn1-6_4.20.0-2+deb13u1_arm64.deb 47304 MD5Sum:99cc6b244eddd1b10a0c5ad1843da6c1
@@ -233,12 +240,17 @@ After this operation, 269 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/w/wget/wget_1.25.0-2_arm64.deb' wget_1.25.0-2_arm64.deb 970348 MD5Sum:5b5aa9fac26be6a69e647a59a8136fe2
 'http://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2-data_1.2.14-1%2bdeb13u1_all.deb' libasound2-data_1.2.14-1+deb13u1_all.deb 21188 MD5Sum:3ff33adf1c4821f8ad7cd8f427a1c905
 'http://deb.debian.org/debian/pool/main/a/alsa-lib/libasound2t64_1.2.14-1%2bdeb13u1_arm64.deb' libasound2t64_1.2.14-1+deb13u1_arm64.deb 341632 MD5Sum:037fba32febfee45f96fe805aa3f3ffa
+'http://deb.debian.org/debian/pool/main/a/alsa-lib/libatopology2t64_1.2.14-1%2bdeb13u1_arm64.deb' libatopology2t64_1.2.14-1+deb13u1_arm64.deb 49148 MD5Sum:a33996baa0d136f9a678c7e6c712ff72
+'http://deb.debian.org/debian/pool/main/g/gcc-14/libgomp1_14.2.0-19_arm64.deb' libgomp1_14.2.0-19_arm64.deb 123520 MD5Sum:e57a11737d6019268f3b3a1f68eb8f65
+'http://deb.debian.org/debian/pool/main/f/fftw3/libfftw3-single3_3.3.10-2%2bb1_arm64.deb' libfftw3-single3_3.3.10-2+b1_arm64.deb 516600 MD5Sum:92698e9137a08168340a8983ab890b8d
+'http://deb.debian.org/debian/pool/main/libs/libsamplerate/libsamplerate0_0.2.2-4%2bb2_arm64.deb' libsamplerate0_0.2.2-4+b2_arm64.deb 944716 MD5Sum:d78568571fc5f6ea82da6abb4ffb0875
+'http://deb.debian.org/debian/pool/main/a/alsa-utils/alsa-utils_1.2.14-1_arm64.deb' alsa-utils_1.2.14-1_arm64.deb 1120348 MD5Sum:105df8e87bda6d1112da148d78faa59b
 'http://deb.debian.org/debian/pool/main/e/elfutils/libdw1t64_0.192-4_arm64.deb' libdw1t64_0.192-4_arm64.deb 236836 MD5Sum:806bdf3cab84b1ac63bc178b679fb249
 'http://deb.debian.org/debian/pool/main/g/gcc-14/libatomic1_14.2.0-19_arm64.deb' libatomic1_14.2.0-19_arm64.deb 10128 MD5Sum:2b84ca975bf55fb934d5e6c0c3d803f8
 'http://deb.debian.org/debian/pool/main/g/glib2.0/libglib2.0-0t64_2.84.4-3%7edeb13u5_arm64.deb' libglib2.0-0t64_2.84.4-3~deb13u5_arm64.deb 1428508 MD5Sum:40b19b65eb0ae5cba1a3048aa2fef3fd
 'http://deb.debian.org/debian/pool/main/b/bluez/bluez_5.82-1.1_arm64.deb' bluez_5.82-1.1_arm64.deb 1279600 MD5Sum:b5be723e320f244c21ccd156504c6dee
 'http://deb.debian.org/debian/pool/main/c/cloud-utils/cloud-guest-utils_0.33-1_all.deb' cloud-guest-utils_0.33-1_all.deb 27868 MD5Sum:41eabebef830724c67d60572f43807be
-'http://deb.debian.org/debian/pool/main/i/isc-dhcp/isc-dhcp-client_4.4.3-P1-8_arm64.deb' isc-dhcp-client_4.4.3-P1-8_arm64.deb 1000784 MD5Sum:c64e313089a7648d68c9a81d0aacc1cd
+'http://deb.debian.org/debian/pool/main/e/ethtool/ethtool_6.14.2-1_arm64.deb' ethtool_1%3a6.14.2-1_arm64.deb 210872 MD5Sum:00d3ef3eee13d0ceb0de4e96fd40741b
 'http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-3-200_3.7.0-2_arm64.deb' libnl-3-200_3.7.0-2_arm64.deb 57068 MD5Sum:51f849bebd1a55a39f8b9d50151bd334
 'http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-genl-3-200_3.7.0-2_arm64.deb' libnl-genl-3-200_3.7.0-2_arm64.deb 18020 MD5Sum:43dc81cabeb02821960710b09177bd77
 'http://deb.debian.org/debian/pool/main/i/iw/iw_6.9-1%2bb1_arm64.deb' iw_6.9-1+b1_arm64.deb 102332 MD5Sum:098c6b00699a0503211e4450b0e352ad
@@ -246,6 +258,7 @@ After this operation, 269 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.124-2_arm64.deb' libdrm2_2.4.124-2_arm64.deb 38304 MD5Sum:865c5aa834e64c87909c4cc6432c6c83
 'http://deb.debian.org/debian/pool/main/libn/libnl3/libnl-route-3-200_3.7.0-2_arm64.deb' libnl-route-3-200_3.7.0-2_arm64.deb 167324 MD5Sum:3706efb36bd373aa76ccdaa9219f0b48
 'http://deb.debian.org/debian/pool/main/p/pcsc-lite/libpcsclite1_2.3.3-1_arm64.deb' libpcsclite1_2.3.3-1_arm64.deb 54996 MD5Sum:9c51f27a48293426a55737415f9de176
+'http://deb.debian.org/debian/pool/main/libu/libusb-1.0/libusb-1.0-0_1.0.28-1_arm64.deb' libusb-1.0-0_2%3a1.0.28-1_arm64.deb 56108 MD5Sum:1a592e22da33e4c20a0a1fe62f584140
 'http://deb.debian.org/debian/pool/main/libx/libxau/libxau6_1.0.11-1_arm64.deb' libxau6_1%3a1.0.11-1_arm64.deb 20576 MD5Sum:a0886cccf4d0e3d3131d6aabee1f3781
 'http://deb.debian.org/debian/pool/main/libx/libxdmcp/libxdmcp6_1.1.5-1_arm64.deb' libxdmcp6_1%3a1.1.5-1_arm64.deb 27752 MD5Sum:bcb4b474ffcbee3748dead6f00d466bd
 'http://deb.debian.org/debian/pool/main/libx/libxcb/libxcb1_1.17.0-2%2bb1_arm64.deb' libxcb1_1.17.0-2+b1_arm64.deb 143168 MD5Sum:427137589309436091d5892a97461463
@@ -261,5 +274,6 @@ After this operation, 269 MB of additional disk space will be used.
 'http://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2%2bb1_arm64.deb' libxcb-xfixes0_1.17.0-2+b1_arm64.deb 109644 MD5Sum:9cd0238b44d4c929c5b8ba7c3bd1002e
 'http://deb.debian.org/debian/pool/main/libx/libxshmfence/libxshmfence1_1.3.3-1_arm64.deb' libxshmfence1_1.3.3-1_arm64.deb 11104 MD5Sum:99ce6f6db1f51fd59d43bc9cee1831a3
 'http://deb.debian.org/debian/pool/main/u/util-linux/rfkill_2.41.5-0%2bdeb13u1_arm64.deb' rfkill_2.41.5-0+deb13u1_arm64.deb 46768 MD5Sum:9a49ffe9eb772bc8cb954843080155be
+'http://deb.debian.org/debian/pool/main/u/usbutils/usbutils_018-2_arm64.deb' usbutils_1%3a018-2_arm64.deb 74404 MD5Sum:f271d6cd147c1f1f25ee3a03c9552390
 'http://deb.debian.org/debian/pool/main/w/wireless-regdb/wireless-regdb_2026.05.30-1%7edeb13u1_all.deb' wireless-regdb_2026.05.30-1~deb13u1_all.deb 12400 MD5Sum:ec67a578f669b90935e8369f5b97dfd8
 'http://deb.debian.org/debian/pool/main/w/wpa/wpasupplicant_2.10-24_arm64.deb' wpasupplicant_2%3a2.10-24_arm64.deb 1311872 MD5Sum:5ba6d1759fb1b021ac8f09025f4cf6de
