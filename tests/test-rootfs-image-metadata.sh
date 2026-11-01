@@ -284,4 +284,27 @@ for expected_line in 'RuntimeWatchdogSec=15s' 'RebootWatchdogSec=0'; do
 	fi
 done
 
+# dhclient times its lease on the wall clock.  The board has no battery RTC, so
+# the NTP step after boot looks like an expired lease and dhclient drops the
+# address and DISCOVERs a new one, cutting every open connection.  dhcpcd uses
+# the monotonic clock.
+dpkg_status=$(debugfs -R 'cat /var/lib/dpkg/status' "$IMAGE" 2>/dev/null)
+if grep -Fxq 'Package: isc-dhcp-client' <<<"$dpkg_status"; then
+	echo 'isc-dhcp-client is installed; ifupdown would prefer dhclient' >&2
+	exit 1
+fi
+check_path /usr/sbin/dhcpcd
+if ! grep -Eq '^dhcpcd:x:[0-9]+:65534:' \
+	<<<"$(debugfs -R 'cat /etc/passwd' "$IMAGE" 2>/dev/null)"; then
+	echo 'missing dhcpcd privilege-separation user' >&2
+	exit 1
+fi
+dhcpcd_conf=$(debugfs -R 'cat /etc/dhcpcd.conf' "$IMAGE" 2>/dev/null)
+for expected_line in 'clientid' 'slaac hwaddr'; do
+	if ! grep -Fxq "$expected_line" <<<"$dhcpcd_conf"; then
+		echo "dhcpcd.conf does not keep the MAC-based identity: $expected_line" >&2
+		exit 1
+	fi
+done
+
 echo "rootfs image metadata checks passed: $IMAGE"
