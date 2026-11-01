@@ -1,0 +1,8 @@
+# timesyncd tries NTP once at start, before Wi-Fi has a route, then backs off
+# for about 30 s.  Retry as soon as a lease gives us a route.
+case "$reason" in
+BOUND|REBOOT|REBIND|INFORM)
+	[ -e /run/systemd/timesync/synchronized ] ||
+		systemctl try-restart --no-block systemd-timesyncd.service
+	;;
+esac
