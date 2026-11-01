@@ -307,4 +307,12 @@ for expected_line in 'clientid' 'background' 'ipv4only'; do
 	fi
 done
 
+# timesyncd's first attempt runs before Wi-Fi has a route; without a retry on
+# the lease it backs off ~30 s with the clock still at 1970.
+if ! grep -Fq 'try-restart --no-block systemd-timesyncd.service' \
+	<<<"$(debugfs -R 'cat /etc/dhcpcd.exit-hook' "$IMAGE" 2>/dev/null)"; then
+	echo 'dhcpcd exit hook does not retry NTP when a lease is bound' >&2
+	exit 1
+fi
+
 echo "rootfs image metadata checks passed: $IMAGE"
