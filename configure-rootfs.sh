@@ -117,12 +117,14 @@ done
 #  - background: ifup returns at once; an unplugged eth0 otherwise waits 30 s
 #    and logs "timed out" at error priority
 #  - ipv4only: ifupdown only asked for IPv4 ("inet dhcp")
+#  - noarp: dhclient never ran RFC 5227 conflict probing; dhcpcd's probe holds
+#    every lease (renewals at boot included) for ~5 s before the route exists
 test -f "$R/etc/dhcpcd.conf"
 sed -i 's/^duid$/clientid/' "$R/etc/dhcpcd.conf"
-for opt in background ipv4only; do
+for opt in background ipv4only noarp; do
   grep -qx "$opt" "$R/etc/dhcpcd.conf" || sed -i "/^clientid$/a $opt" "$R/etc/dhcpcd.conf"
 done
-for opt in clientid background ipv4only; do
+for opt in clientid background ipv4only noarp; do
   grep -qx "$opt" "$R/etc/dhcpcd.conf"
 done
 

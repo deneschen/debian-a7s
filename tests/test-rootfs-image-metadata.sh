@@ -300,7 +300,7 @@ if ! grep -Eq '^dhcpcd:x:[0-9]+:65534:' \
 	exit 1
 fi
 dhcpcd_conf=$(debugfs -R 'cat /etc/dhcpcd.conf' "$IMAGE" 2>/dev/null)
-for expected_line in 'clientid' 'background' 'ipv4only'; do
+for expected_line in 'clientid' 'background' 'ipv4only' 'noarp'; do
 	if ! grep -Fxq "$expected_line" <<<"$dhcpcd_conf"; then
 		echo "dhcpcd.conf lacks the dhclient-equivalent option: $expected_line" >&2
 		exit 1
