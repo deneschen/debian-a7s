@@ -251,6 +251,10 @@ class KernelInstallTests(unittest.TestCase):
         self.assertEqual(len(syncs), 1, calls)
         self.assertEqual(len(builds), 1, calls)
         self.assertLess(syncs[0], builds[0], calls)
+        manifest = self.manifest.read_text(encoding="utf-8")
+        self.assertIn("# kernel_config_sync_changed=yes", manifest)
+        self.assertIn("# kernel_autoconf_before_sha256=missing", manifest)
+        self.assertIn("# kernel_auto_conf_before_sha256=missing", manifest)
         self.assertTrue(autoconf.is_file())
         self.assertTrue(auto_conf.is_file())
         manifest = self.manifest.read_text(encoding="utf-8")
@@ -280,12 +284,16 @@ class KernelInstallTests(unittest.TestCase):
         self.assertEqual(len(syncs), 1, calls)
         self.assertEqual(len(builds), 1, calls)
         self.assertLess(syncs[0], builds[0], calls)
+        manifest = self.manifest.read_text(encoding="utf-8")
+        self.assertIn("# kernel_config_sync_changed=no", manifest)
 
     def test_stale_generated_config_is_regenerated_before_build(self):
         autoconf = self.kernel / "include/generated/autoconf.h"
         auto_conf = self.kernel / "include/config/auto.conf"
         autoconf.write_text("#define CONFIG_TAMPERED 1\n", encoding="ascii")
         auto_conf.write_text("CONFIG_TAMPERED=y\n", encoding="ascii")
+        autoconf_before = hashlib.sha256(autoconf.read_bytes()).hexdigest()
+        auto_conf_before = hashlib.sha256(auto_conf.read_bytes()).hexdigest()
         completed = self.run_install()
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         self.assertEqual(autoconf.read_text(encoding="ascii"),
@@ -294,6 +302,11 @@ class KernelInstallTests(unittest.TestCase):
         manifest = self.manifest.read_text(encoding="utf-8")
         self.assertNotIn("CONFIG_TAMPERED", manifest)
         self.assertIn("# kernel_config_sync=generated", manifest)
+        self.assertIn("# kernel_config_sync_changed=yes", manifest)
+        self.assertIn(
+            f"# kernel_autoconf_before_sha256={autoconf_before}", manifest)
+        self.assertIn(
+            f"# kernel_auto_conf_before_sha256={auto_conf_before}", manifest)
         for path in (self.kernel / ".config", autoconf, auto_conf):
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             self.assertIn(f"# {self._hash_key(path)}={digest}", manifest)
@@ -852,6 +865,10 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
             "# kernel=test\n"
             f"{kernel_hash}  {self.kernel_image}\n",
             encoding="ascii")
+        self.gpu_manifest = self.workdir / "build/gpu-module.sha256"
+        self.gpu_module = self.root / "pvrsrvkm.ko"
+        self.gpu_module.write_bytes(b"gpu-module\n")
+        self.write_gpu_manifest()
         self.boot_manifest = self.workdir / "build/boot-inputs.sha256"
         self.write_boot_manifest()
         self.make_rootfs()
@@ -895,6 +912,15 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
             "# uboot_fingerprint=6666666666666666666666666666666666666666666666666666666666666666\n"
             f"{boot0_hash}  {self.boot0}\n"
             f"{fip_hash}  {self.fip}\n",
+            encoding="ascii")
+
+    def write_gpu_manifest(self):
+        gpu_hash = hashlib.sha256(self.gpu_module.read_bytes()).hexdigest()
+        self.gpu_manifest.write_text(
+            "# gpu_module_release=5.15.147-21-a733\n"
+            f"# gpu_module_source={self.gpu_module}\n"
+            f"# gpu_module_source_sha256={gpu_hash}\n"
+            f"{gpu_hash}  {self.gpu_module}\n",
             encoding="ascii")
 
     def make_rootfs(self):
@@ -985,6 +1011,20 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
 
     def test_boot_artifact_hash_mismatch_fails_before_mke2fs(self):
         self.fip.write_bytes(self.fip.read_bytes()[:-1] + b"X")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("FAILED", completed.stdout + completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_is_required_before_mke2fs(self):
+        self.gpu_manifest.unlink()
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("missing build provenance", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_artifact_hash_mismatch_fails_before_mke2fs(self):
+        self.gpu_module.write_bytes(b"changed\n")
         completed = self.run_build()
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("FAILED", completed.stdout + completed.stderr)
