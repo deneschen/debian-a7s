@@ -13,6 +13,11 @@ FULL_IMAGE_BLOCK_SIZE=$((4 * 1024 * 1024))
 FIP_TOC_MAGIC=010064aa
 MBR_MAGIC=55aa
 
+EXTLINUX_SNAPSHOT=""
+EXTLINUX_SNAPSHOT_SOURCE=""
+EXTLINUX_SNAPSHOT_SHA256=""
+EXTLINUX_SNAPSHOT_SIZE=0
+
 die() {
 	printf 'ERROR: %s\n' "$*" >&2
 	exit 1
@@ -209,6 +214,56 @@ write_verified_range() {
 	info "$label verified at sector $sector: sha256=$source_before"
 }
 
+cleanup_extlinux_snapshot() {
+	if [ -n "$EXTLINUX_SNAPSHOT" ]; then
+		rm -f -- "$EXTLINUX_SNAPSHOT"
+	fi
+	EXTLINUX_SNAPSHOT=""
+	EXTLINUX_SNAPSHOT_SOURCE=""
+	EXTLINUX_SNAPSHOT_SHA256=""
+	EXTLINUX_SNAPSHOT_SIZE=0
+}
+
+snapshot_extlinux() {
+	local config="$1"
+	local before after snapshot hash size
+
+	cleanup_extlinux_snapshot
+	[ -s "$config" ] || die "extlinux config not found: $config"
+	if ! before="$(file_hash "$config")"; then
+		die "cannot hash extlinux config: $config"
+	fi
+	snapshot="$(mktemp "${TMPDIR:-/tmp}/a7s-extlinux-snapshot.XXXXXX")" || \
+		die "cannot create extlinux snapshot"
+	if ! cp -- "$config" "$snapshot"; then
+		rm -f -- "$snapshot"
+		die "cannot copy extlinux config to snapshot: $config"
+	fi
+	sync "$snapshot" 2>/dev/null || sync
+	if ! after="$(file_hash "$config")"; then
+		rm -f -- "$snapshot"
+		die "cannot rehash extlinux config: $config"
+	fi
+	if ! hash="$(file_hash "$snapshot")"; then
+		rm -f -- "$snapshot"
+		die "cannot hash extlinux snapshot: $snapshot"
+	fi
+	size="$(file_size "$snapshot")"
+	if [ "$before" != "$after" ] || [ "$before" != "$hash" ]; then
+		rm -f -- "$snapshot"
+		die "extlinux config changed while taking preflight snapshot: $config"
+	fi
+	chmod 0444 "$snapshot" || {
+		rm -f -- "$snapshot"
+		die "cannot make extlinux snapshot read-only: $snapshot"
+	}
+	EXTLINUX_SNAPSHOT="$snapshot"
+	EXTLINUX_SNAPSHOT_SOURCE="$config"
+	EXTLINUX_SNAPSHOT_SHA256="$hash"
+	EXTLINUX_SNAPSHOT_SIZE="$size"
+	info "extlinux snapshot fixed: $snapshot sha256=$hash"
+}
+
 preflight_extlinux() {
 	local source="$1"
 	local relative_dir="$2"
@@ -217,41 +272,81 @@ preflight_extlinux() {
 
 	[ -n "$source" ] || die "extlinux partition is not set"
 	[ -n "$relative_dir" ] || die "extlinux relative directory is not set"
-	[ -s "$config" ] || die "extlinux config not found: $config"
+	snapshot_extlinux "$config"
 
 	mount_root="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-preflight.XXXXXX")"
 	if ! mount -o rw "$source" "$mount_root"; then
 		rm -rf "$mount_root"
+		cleanup_extlinux_snapshot
 		die "cannot mount extlinux partition for preflight: $source"
 	fi
 	destination="$mount_root/$relative_dir"
 	if [ ! -d "$destination" ]; then
 		if ! umount -- "$mount_root"; then
+			cleanup_extlinux_snapshot
 			die "extlinux directory is missing and unmount failed: $mount_root"
 		fi
 		rm -rf "$mount_root"
+		cleanup_extlinux_snapshot
 		die "extlinux directory is missing: $relative_dir on $source"
 	fi
 	probe="$destination/.a7s-flash-preflight.$$"
 	if ! ( : >"$probe" ) 2>/dev/null; then
 		if ! umount -- "$mount_root"; then
+			cleanup_extlinux_snapshot
 			die "extlinux directory is not writable and unmount failed: $mount_root"
 		fi
 		rm -rf "$mount_root"
+		cleanup_extlinux_snapshot
 		die "extlinux directory is not writable: $relative_dir on $source"
 	fi
 	if ! rm -f "$probe"; then
 		if ! umount -- "$mount_root"; then
+			cleanup_extlinux_snapshot
 			die "cannot remove extlinux preflight probe and unmount failed: $mount_root"
 		fi
 		rm -rf "$mount_root"
+		cleanup_extlinux_snapshot
 		die "cannot remove extlinux preflight probe: $probe"
 	fi
 	if ! umount -- "$mount_root"; then
+		cleanup_extlinux_snapshot
 		die "cannot unmount extlinux partition after preflight; mount kept: $mount_root"
 	fi
 	rm -rf "$mount_root"
-	info "extlinux preflight ok: $source/$relative_dir/extlinux.conf"
+	info "extlinux preflight ok: $source/$relative_dir/extlinux.conf sha256=$EXTLINUX_SNAPSHOT_SHA256"
+}
+
+verify_extlinux_snapshot() {
+	local config="${DEFAULT_EXTLINUX:-}"
+	local current_hash current_size
+
+	[ -n "$config" ] || die "extlinux config is not set"
+	[ -n "$EXTLINUX_SNAPSHOT" ] || die "extlinux preflight snapshot is not set"
+	[ "$EXTLINUX_SNAPSHOT_SOURCE" = "$config" ] || \
+		die "extlinux preflight snapshot belongs to another config: $EXTLINUX_SNAPSHOT_SOURCE"
+	[ -f "$EXTLINUX_SNAPSHOT" ] || \
+		die "extlinux preflight snapshot disappeared: $EXTLINUX_SNAPSHOT"
+	if ! current_hash="$(file_hash "$EXTLINUX_SNAPSHOT")"; then
+		die "cannot hash extlinux preflight snapshot: $EXTLINUX_SNAPSHOT"
+	fi
+	current_size="$(file_size "$EXTLINUX_SNAPSHOT")"
+	if [ "$current_hash" != "$EXTLINUX_SNAPSHOT_SHA256" ] || \
+		[ "$current_size" -ne "$EXTLINUX_SNAPSHOT_SIZE" ]; then
+		die "extlinux preflight snapshot changed: $EXTLINUX_SNAPSHOT"
+	fi
+	if [ ! -s "$config" ]; then
+		die "extlinux config disappeared after preflight: $config"
+	fi
+	if ! current_hash="$(file_hash "$config")"; then
+		die "extlinux config disappeared after preflight: $config"
+	fi
+	current_size="$(file_size "$config")"
+	if [ "$current_hash" != "$EXTLINUX_SNAPSHOT_SHA256" ] || \
+		[ "$current_size" -ne "$EXTLINUX_SNAPSHOT_SIZE" ]; then
+		die "extlinux config changed after preflight: $config"
+	fi
+	info "extlinux pre-write check ok: sha256=$EXTLINUX_SNAPSHOT_SHA256"
 }
 
 publish_extlinux() {
@@ -263,6 +358,14 @@ publish_extlinux() {
 	[ -n "$source" ] || die "extlinux partition is not set"
 	[ -n "$relative_dir" ] || die "extlinux relative directory is not set"
 	[ -s "$config" ] || die "extlinux config not found: $config"
+	if [ -n "$EXTLINUX_SNAPSHOT" ]; then
+		[ "$config" = "$EXTLINUX_SNAPSHOT" ] || \
+			die "extlinux publication requires the preflight snapshot: $config"
+		[ "$(file_hash "$config")" = "$EXTLINUX_SNAPSHOT_SHA256" ] || \
+			die "extlinux preflight snapshot changed before publication: $config"
+		[ "$(file_size "$config")" -eq "$EXTLINUX_SNAPSHOT_SIZE" ] || \
+			die "extlinux preflight snapshot size changed before publication: $config"
+	fi
 
 	mount_root="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-mount.XXXXXX")"
 	if ! mount -o rw "$source" "$mount_root"; then
@@ -310,8 +413,9 @@ publish_extlinux() {
 	info "extlinux.conf published to $source/$relative_dir/extlinux.conf"
 }
 
-write_components() {
+_write_components_impl() {
 	local target="${TARGET:-${DEVICE:-}}"
+	cleanup_extlinux_snapshot
 	validate_boot0_file "$BOOT0_IMAGE"
 	validate_fip_file "$FIP_IMAGE"
 	unmount_device_tree "$DEVICE"
@@ -319,15 +423,29 @@ write_components() {
 		preflight_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$DEFAULT_EXTLINUX"
 	fi
 	probe_direct_io "$target" target
+	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
+		verify_extlinux_snapshot
+	fi
 	write_verified_range "$BOOT0_IMAGE" "$BOOT0_SECTOR" boot0
 	write_verified_range "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip primary"
 	write_verified_range "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip backup"
 	sync_target
 	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
-		publish_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$DEFAULT_EXTLINUX" || \
+		publish_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$EXTLINUX_SNAPSHOT" || \
 			die "boot images verified, but extlinux publication failed"
 	fi
 	info "PASS: boot0 and both FIP copies match their source SHA-256"
+}
+
+write_components() {
+	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
+		(
+			trap cleanup_extlinux_snapshot EXIT
+			_write_components_impl
+		)
+	else
+		_write_components_impl
+	fi
 }
 
 verify_full_image() {
