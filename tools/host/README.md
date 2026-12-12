@@ -36,9 +36,20 @@ limits. Full-disk images must contain the MBR signature.
 - It removes the old `update_extlinux` call from before unmount.
 - It unmounts the complete target tree first. An unmount failure stops the run
   before any boot0, FIP or extlinux write.
+- It checks the required `extlinux.conf` and mounts the extlinux partition
+  read-write before any boot0 or FIP write. A missing config, missing
+  directory, read-only mount, failed probe write or failed unmount exits
+  before the component write starts.
 - It writes boot0, FIP primary and FIP backup with exact block counts.
+- The full-image tail write uses the input `skip` and output `seek` values, so
+  an image that is not a 4 MiB multiple copies the tail from the image tail.
+  The test suite covers 4 MiB + 512 B, 5 MiB and 4 MiB + 1536 B.
 - It reads every written range back with direct I/O. It fails on a short read,
   digest mismatch or byte mismatch.
+- It probes direct I/O on the target before writing. A filesystem or reader
+  that does not support the required 512-byte or 4 MiB direct read gets an
+  explicit `direct I/O unsupported` error. It does not fall back to cached
+  reads.
 - It publishes `extlinux.conf` only after all component readbacks pass. It
   mounts the recorded partition, writes a same-directory temporary file, then
   uses an atomic rename and verifies the result.
@@ -54,8 +65,10 @@ sudo bash tools/host/flash.sh --yes /dev/sdX image.img
 sudo bash tools/host/flash.sh --yes /dev/sdX boot0.bin fip.bin
 ```
 
-Deploy both `flash.sh` and `flash-lib.sh` to the same directory. Do not replace
-`Share/flash.sh` until a board test has used an explicitly idle SD card.
+Deploy `flash.sh` and `flash-lib.sh` to the same directory. If the target
+partition has `extlinux/`, also deploy the `extlinux.conf` to publish. Do not
+replace `Share/flash.sh` until a board test has used an explicitly idle SD
+card.
 
 ## Host tests
 
@@ -66,6 +79,11 @@ pytest -q tests/test-host-flash.py
 The tests use shell stubs and ordinary temporary files. They do not open a real
 block device, mount a real filesystem, publish a release, reboot a board or
 modify the current board.
+
+On a filesystem that does not support 512-byte `O_DIRECT` (for example the
+ext4 home filesystem), the successful direct-I/O tests are skipped with an
+explicit reason. The explicit unsupported-error path still runs. On tmpfs all
+direct-I/O tests run.
 
 ## Not verified
 
