@@ -350,6 +350,45 @@ class HostFlashTests(unittest.TestCase):
             "old\n")
         self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
 
+    def test_snapshot_tamper_during_publish_mount_is_not_published(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() {\n'
+            '  local count=0\n'
+            '  [ -f "$MOUNT_COUNT" ] && count="$(cat "$MOUNT_COUNT")"\n'
+            '  count=$((count + 1))\n'
+            '  printf "%s\\n" "$count" >"$MOUNT_COUNT"\n'
+            '  MOUNT_POINT="${@: -1}"\n'
+            '  if [ "$count" -ge 2 ]; then\n'
+            '    chmod u+w "$EXTLINUX_SNAPSHOT"\n'
+            '    printf "tampered\\n" >"$EXTLINUX_SNAPSHOT"\n'
+            '  fi\n'
+            '  cp -a "$PARTITION/." "$MOUNT_POINT/"\n'
+            '}\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'MOUNT_COUNT={str(self.root / "mount-count")!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("staged extlinux config does not match preflight snapshot",
+                      completed.stderr)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
+
     def test_later_component_failure_rolls_back_earlier_write(self):
         self.require_direct_io()
         partition, config, boot0, fip, target, original, temp = \

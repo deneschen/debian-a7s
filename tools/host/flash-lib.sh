@@ -575,6 +575,7 @@ publish_extlinux() {
 	local relative_dir="$2"
 	local config="$3"
 	local mount_root destination staged
+	local expected_hash expected_size actual_hash actual_size
 
 	[ -n "$source" ] || die "extlinux partition is not set"
 	[ -n "$relative_dir" ] || die "extlinux relative directory is not set"
@@ -586,6 +587,11 @@ publish_extlinux() {
 			die "extlinux preflight snapshot changed before publication: $config"
 		[ "$(file_size "$config")" -eq "$EXTLINUX_SNAPSHOT_SIZE" ] || \
 			die "extlinux preflight snapshot size changed before publication: $config"
+		expected_hash="$EXTLINUX_SNAPSHOT_SHA256"
+		expected_size="$EXTLINUX_SNAPSHOT_SIZE"
+	else
+		expected_hash="$(file_hash "$config")"
+		expected_size="$(file_size "$config")"
 	fi
 
 	mount_root="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-mount.XXXXXX")"
@@ -610,6 +616,24 @@ publish_extlinux() {
 		rm -rf "$mount_root"
 		die "cannot stage extlinux config on $source"
 	fi
+	if ! actual_size="$(file_size "$staged")" || \
+		! actual_hash="$(file_hash "$staged")"; then
+		rm -f -- "$staged"
+		if ! umount -- "$mount_root"; then
+			die "cannot hash staged config and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "cannot hash staged extlinux config on $source"
+	fi
+	if [ "$actual_size" -ne "$expected_size" ] || \
+		[ "$actual_hash" != "$expected_hash" ]; then
+		rm -f -- "$staged"
+		if ! umount -- "$mount_root"; then
+			die "staged config mismatch and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "staged extlinux config does not match preflight snapshot"
+	fi
 	chmod 644 "$staged"
 	sync "$staged" 2>/dev/null || sync
 	if ! mv -f -- "$staged" "$destination/extlinux.conf"; then
@@ -620,12 +644,21 @@ publish_extlinux() {
 		die "cannot publish extlinux config on $source"
 	fi
 	sync "$destination/extlinux.conf" 2>/dev/null || sync
-	if ! cmp -s "$config" "$destination/extlinux.conf"; then
+	if ! actual_size="$(file_size "$destination/extlinux.conf")" || \
+		! actual_hash="$(file_hash "$destination/extlinux.conf")"; then
+		if ! umount -- "$mount_root"; then
+			die "cannot hash published config and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "cannot hash published extlinux config on $source"
+	fi
+	if [ "$actual_size" -ne "$expected_size" ] || \
+		[ "$actual_hash" != "$expected_hash" ]; then
 		if ! umount -- "$mount_root"; then
 			die "published config mismatch and unmount failed: $mount_root"
 		fi
 		rm -rf "$mount_root"
-		die "published extlinux config does not match source"
+		die "published extlinux config does not match preflight snapshot"
 	fi
 	if ! umount -- "$mount_root"; then
 		die "cannot unmount extlinux partition after publish; mount kept: $mount_root"
