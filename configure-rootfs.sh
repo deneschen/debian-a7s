@@ -10,6 +10,7 @@ AIC_FW="$WORKDIR/firmware/aic8800D80"
 MODREL=5.15.147-21-a733
 KERNEL_LOCALVERSION=-21-a733
 KERNEL_MANIFEST="$WORKDIR/build/kernel-inputs.sha256"
+GPU_MANIFEST="$WORKDIR/build/gpu-module.sha256"
 
 ROOT_HASH='$6$Kv67mXwYXUa9jrBM$HtmmwOZY8JocqTY0N5xuWENEPFA8kXHbItPovt7mgTDuD5vMIPCUr3IBOpEPecTMffgaadIteVw9Kq49BvRFG/'
 DEB_HASH='$6$cBG6tKuyfJA0U/pV$tc2jRdA34QvFrryN7lt5VVW1GxMI08ZSdn1Tpcr8.EdaDS.5RSa5lJtvtbrhqqbCbLlkZX.EQxTYZRnbjVkD6/'
@@ -546,8 +547,11 @@ make -C "$K/bsp/modules/gpu" build \
 GPU_KO="$K/bsp/modules/gpu/img-bxm/linux/rogue_km/binary_sunxi_linux_nulldrmws_release/target_aarch64/kbuild/pvrsrvkm.ko"
 test -s "$GPU_KO"
 install -D -m 644 "$GPU_KO" "$MODDIR/extra/pvrsrvkm.ko"
-test "$(modinfo -F vermagic "$GPU_KO")" = \
-  "5.15.147-21-a733 SMP preempt mod_unload aarch64"
+bash "$WORKDIR/tools/write-gpu-manifest.sh" \
+  --source "$GPU_KO" \
+  --installed "$MODDIR/extra/pvrsrvkm.ko" \
+  --manifest "$GPU_MANIFEST" \
+  --release "$MODREL"
 
 depmod -a -b "$R" "$MODREL"
 test -s "$MODDIR/modules.dep"
