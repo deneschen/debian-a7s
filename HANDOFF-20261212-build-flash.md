@@ -6,7 +6,7 @@
 - 分支：`task/a7s-build-flash`
 - 起点：`3af3f1c`
 - 原提交：`1b96b2b` 构建输入；`f025d80` 宿主烧写候选；`e503812` 初版交接。
-- 整改提交：`2b1162a` F1/F2/F8；`6cbf588` F3/F4；`b66e8e4` F5/F6 与 BSP 生成头。
+- 整改提交：`2b1162a` F1/F2/F8；`6cbf588` F3/F4；`b66e8e4` F5/F6 与 BSP 生成头；`7668063` 内核生成配置预检。
 - 原 `debian-a7s` 工作区未提交 diff SHA-256：`1873267e93d0f869a67662d79f144757c781ff05a3a018ae814170198d8dc177`，与开工前一致。
 - `Share/flash.sh` 未修改，SHA-256 仍为 `be3dfc01f7445a79d3bb5c125a14f85c984bc8519750f66619fb14e266cfe04e`。
 
@@ -29,6 +29,8 @@
 - 替换前把旧 Image、旧 DTB、旧模块树和旧 manifest 放入备份目录。`modules_install` 失败、模块树改名失败或 Image 改名失败时，旧状态完整恢复。
 - `tools/install-kernel.sh` 用受控模板 `tools/kernel/sunxi-autogen.h` 生成临时 include 头，通过 `KCFLAGS=-I<临时目录>` 编译。内核树已有不同头文件时直接失败，不静默复用未知旧文件。
 - 内核 manifest 记录 autogen 模板路径、模板哈希、生成头哈希和已有头状态。
+- 缺少 `include/generated/autoconf.h` 或 `include/config/auto.conf` 时，安装器先运行 `olddefconfig`。生成后仍缺失、或构建期间 `.config`/autoconf/auto.conf 变化，均直接失败。
+- 内核 manifest 记录 `.config`、`autoconf.h`、`auto.conf` 哈希和配置同步状态。
 
 ## 宿主烧写候选
 
@@ -50,13 +52,39 @@ cd /home/denes/Allwinner/A7S/debian-a7s-build-flash
 PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test-*.py
 ```
 
-- tmpfs：242 passed。
-- ext4 `TMPDIR`：236 passed、6 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
+- tmpfs：244 passed、1165 subtests passed。
+- ext4 `TMPDIR`：238 passed、6 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
 - 专项：
   - `pytest -q tests/test-host-flash.py`
   - `pytest -q tests/test-build-inputs.py`
   - `bash tools/validate-seed.sh ../debian-a7s/boot-seed-32M.img`
 - 真实普通文件测试覆盖：空种子、1 字节、33 MiB、坏 MBR、坏分区字段、过期 boot 清单、篡改 boot 产物、`modules_install` 失败、模块/Image 改名失败、非 4 MiB 整倍数尾块。
+
+## 真实隔离构建
+
+- 目录：`/home/denes/.orca/chat-scratch/8197e42c613c25b110d9d1c223f2fbf7/a7s-final-build`
+- 命令：
+
+```sh
+A7S_ROOT=<scratch>/A7S \
+A7S_BOOT0_DIR=<scratch>/A7S/boot0-A7S \
+A7S_KERNEL_DIR=<scratch>/A7S/linux-5.15.147-a7s \
+JOBS=16 bash build-image.sh
+```
+
+- boot0：`241664` 字节，SHA-256 `bb39432b2fd41bfea65dec477b413e05e6bd07501d64adc136d4ad623bc99ef2`。
+- FIP：`604160` 字节，SHA-256 `e1eb7e660ef7ac1cde3a46f121fad311bed03efc391b62f87a892cf6ccad9347`。
+- boot 清单：`build_skipped=0`、`artifact_fresh=yes`；boot0/ATF/U-Boot 均 `dirty=no`，记录源码指纹。
+- Image：SHA-256 `2914c19b3a6dfe8bdb1caae86d5b06cdb66dcc625e3808aeddba236906f8b684`。
+- DTB：SHA-256 `de597429b4940f3a7895714b976a67495ce84854d6815521bbbb219b1074712a`。
+- 内核源码：`9f963018427f73a82fd5343036eef34b31da4e33`，`dirty=no`；`.config` 哈希 `c1d16170b3c317796471579290f0d4f53a05246505943200ca3db493bccf8e7c`。
+- rootfs.ext4：`4261412864` 字节，SHA-256 `13b4f1e0217dfd9cd62b3903b6ddc0b44114bebad3b95a04d480c659de718503`。
+- 最终镜像：`4294967296` 字节，SHA-256 `85fe7d8cd1a478ee6425c86bfbcd021d478716af420caad0ff7924fc5a0266d5`。
+- rootfs 内 `extlinux/Image`、`extlinux/sunxi.dtb` 与上述构建产物哈希一致。
+- `e2fsck -fn`、`build/outputs.sha256`、`build/kernel-inputs.sha256`、`build/boot-inputs.sha256` 全部通过。
+- 镜像 boot0、FIP 主份、FIP 备份、rootfs 起始偏移的 `cmp` 全部通过。
+- 种子 SHA-256 `915d1b42e1bf0eb712a6656da0932f9341c9e59c78cf3f990226f1fd96cf77a7`。新 boot0/FIP 会覆盖种子中的对应区域；镜像前缀与种子的差异全部位于 boot0/FIP 范围，范围外差异为 0。
+- 内核清单覆盖 903 个树内 `.ko.xz`。`extra/pvrsrvkm.ko` 由 `configure-rootfs.sh` 在外置 GPU 构建后安装，不在内核清单内；本轮其哈希 `4163a0d202911563b35b8282ffd1ba1803ee0791c49965ceaccbcff50f585e96` 与本次构建产物一致。该项仍属清单覆盖边界。
 
 ## 风险与限制
 
@@ -72,6 +100,6 @@ PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test-*.py
 1. `git -C /home/denes/Allwinner/A7S/debian-a7s-build-flash log --oneline -6`
 2. `cd /home/denes/Allwinner/A7S/debian-a7s-build-flash && PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test-*.py`
 3. `bash tools/validate-seed.sh ../debian-a7s/boot-seed-32M.img`
-4. 只有存在真实 boot 清单时：`bash tools/build-boot-chain.sh --skip-build --boot0-dir ../boot0-A7S --manifest build/boot-inputs.sha256`
+4. 只有存在真实 boot 清单时：`A7S_ROOT=.. bash tools/build-boot-chain.sh --skip-build --boot0-dir ../boot0-A7S --manifest build/boot-inputs.sha256`
 5. `bash tools/host/flash.sh --dry-run /tmp/a7s-dry-target ../Share/debian-trixie-a7s.img`
 6. 板端测试前只使用明确空闲的 SD 卡，并先运行候选 `--dry-run`。
