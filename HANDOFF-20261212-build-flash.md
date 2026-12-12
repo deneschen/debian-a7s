@@ -8,6 +8,7 @@
 - 原提交：`1b96b2b` 构建输入；`f025d80` 宿主烧写候选；`e503812` 初版交接。
 - 整改提交：`2b1162a` F1/F2/F8；`6cbf588` F3/F4；`b66e8e4` F5/F6 与 BSP 生成头；`7668063` 内核生成配置预检。
 - 二轮整改提交：`3e96260` 失败测试；`87c4201` 回滚与配置同步；`0e98adb` 配置快照；`f31265c` GPU 清单；`cacb2e7` 清单测试；`13f8183` 强制重建生成配置；`ab00960` 保留未变生成头时间戳。
+- 三轮整改提交：`f1382b2` 失败测试；`8cee56c` GPU 清单目标绑定；`37cef4d` 启动区事务回滚；`1f6fb4f` 发布暂存哈希复核。
 - 原 `debian-a7s` 工作区未提交 diff SHA-256：`1873267e93d0f869a67662d79f144757c781ff05a3a018ae814170198d8dc177`，与开工前一致。
 - `Share/flash.sh` 未修改，SHA-256 仍为 `be3dfc01f7445a79d3bb5c125a14f85c984bc8519750f66619fb14e266cfe04e`。
 
@@ -51,6 +52,18 @@
 - 组件写入后按精确块数 direct-I/O 回读；短读、哈希不一致和字节不一致均失败。full-image 写入和回读使用同一 tail 偏移语义。
 - 发布 `extlinux.conf` 仍在所有组件回读通过后执行；同目录临时文件、原子改名、复核内容。
 
+## 三轮整改：GPU 目标绑定与启动区回滚
+
+- `tools/write-gpu-manifest.sh` 新增 `--verify`。写入和复核共用模块对校验：`cmp`、实际 `vermagic`、源/入镜 SHA-256。
+- `--verify` 要求固定头字段各出现一次：release、source、source hash、installed、installed hash、vermagic。
+- `--verify` 要求清单恰好两条哈希行，路径必须等于调用方给出的实际源模块和入镜 `extra/pvrsrvkm.ko`。清单自述路径不单独采信。
+- `build-image.sh` 在 `mke2fs` 前调用 `--verify`，传入本次构建的 release、内核源模块路径和 rootfs 安装路径。
+- 缺失、无关条目、漏源路径、漏入镜路径、错 release、错 vermagic、内容不符、路径顶替均在组盘前非零退出，不调用 `mke2fs`。
+- `write_components` 在首次组件写入前建立事务目录，direct-I/O 备份 boot0、FIP 主份、FIP 备份三个旧范围，记录大小和 SHA-256。
+- 任一组件写入或 extlinux 发布失败时，恢复三个旧范围并 direct-I/O 回读。恢复失败保留事务目录和三个备份，stderr 输出每个备份绝对路径和 `dd` 恢复命令。
+- 成功路径删除事务目录，范围外字节保持不变。
+- 发布 `extlinux.conf` 时先校验复制到分区上的暂存文件哈希和大小，再原子改名；改名后再校验目标文件哈希。发布中快照被改写时不发布篡改内容。
+
 ## 测试
 
 ```sh
@@ -58,8 +71,8 @@ cd /home/denes/Allwinner/A7S/debian-a7s-build-flash
 PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test-*.py
 ```
 
-- tmpfs：258 passed、1165 subtests passed。
-- ext4 `TMPDIR`：251 passed、7 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
+- tmpfs：278 passed、1165 subtests passed。
+- ext4 `TMPDIR`：265 passed、13 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
 - 专项：
   - `pytest -q tests/test-host-flash.py`
   - `pytest -q tests/test-build-inputs.py`
