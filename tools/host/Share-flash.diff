@@ -1,0 +1,855 @@
+# Generated from the read-only Share reference copy.
+# Reference: Share/flash.sh sha256 be3dfc01f7445a79d3bb5c125a14f85c984bc8519750f66619fb14e266cfe04e
+# Candidate: tools/host/flash.sh + tools/host/flash-lib.sh
+--- a/Share/flash.sh
++++ b/tools/host/flash.sh
+@@ -1,131 +1,50 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+ 
+-# =============================================================================
+-# Share/flash.sh
+-#
+-# Write an A733 (sun60iw2p1) full-disk image, or update its boot images:
+-#   full .img -> whole SD-card device, including the partition table/rootfs
+-#   boot0  -> sector 256   (vendor convention, see
+-#             u-boot-aw2501/setup/u-boot_setup-allwinner-a733.sh)
+-#   FIP    -> sector 32800 (primary, include/spare_head.h
+-#                           UBOOT_START_SECTOR_IN_SDMMC)
+-#   FIP    -> sector 24576 (backup, UBOOT_BACKUP_START_SECTOR_IN_SDMMC)
+-#   extlinux.conf onto the already-mounted extlinux directory of that card
+-#
+-# Default images live in the same directory as this script:
+-#   boot0_sdcard_sun60iw2p1.bin
+-#   fip.bin
+-#   extlinux.conf
+-#
+-# Usage:
+-#   sudo bash Share/flash.sh [--dry-run] [--yes] [--force] <sdcard-device> [disk-image.img]
+-#   sudo bash Share/flash.sh [--dry-run] [--yes] [--force] <sdcard-device> [boot0-image] [fip-image]
+-#
+-# <sdcard-device> may be the whole disk (/dev/sde) or a partition
+-# (/dev/sde1); a partition is resolved to its parent disk. A full-disk image
+-# is detected by its .img suffix or by its size plus MBR signature. Full-disk
+-# images and boot0/FIP are always written to the whole disk.
+-# extlinux.conf is written only to a mount that belongs to that disk
+-# and already contains extlinux/. System mounts (/, /boot, /usr, ...)
+-# are never used.
+-# =============================================================================
+-BLOCK_SIZE=512
+-BOOT0_SECTOR=256
+-FIP_PRIMARY_SECTOR=32800
+-FIP_BACKUP_SECTOR=24576
+-BOOT0_MAX_BYTES=$((256 * 1024))
+-FIP_MAX_BYTES=$((2 * 1024 * 1024))   # CONFIG_FIP_STAGING_SIZE
+-MAX_DEVICE_BYTES=$((80 * 1000 * 1000 * 1000))
+-FULL_IMAGE_BLOCK_SIZE=4M
+-
+ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+-DEFAULT_BOOT0="${SCRIPT_DIR}/boot0_sdcard_sun60iw2p1.bin"
+-DEFAULT_FIP="${SCRIPT_DIR}/fip.bin"
+-DEFAULT_EXTLINUX="${SCRIPT_DIR}/extlinux.conf"
++# shellcheck source=flash-lib.sh
++source "$SCRIPT_DIR/flash-lib.sh"
++
++DEFAULT_BOOT0="$SCRIPT_DIR/boot0_sdcard_sun60iw2p1.bin"
++DEFAULT_FIP="$SCRIPT_DIR/fip.bin"
++DEFAULT_EXTLINUX="$SCRIPT_DIR/extlinux.conf"
+ 
+ DRY_RUN=0
+ YES=0
+ FORCE=0
+ MODE=components
++DEVICE=""
++TARGET=""
+ PART_HINT=""
+ EXTLINUX_DIR=""
++EXTLINUX_SOURCE=""
++EXTLINUX_REL=""
+ DISK_IMAGE=""
+ DISK_IMAGE_SIZE=0
++DISK_IMAGE_SHA256=""
+ DEVICE_SIZE=0
+ 
+ usage() {
+ 	printf 'Usage: %s [--dry-run] [--yes] [--force] <sdcard-device> [disk-image.img]\n' "$0"
+ 	printf '       %s [--dry-run] [--yes] [--force] <sdcard-device> [boot0-image] [fip-image]\n' "$0"
+ 	printf '\n'
+-	printf 'Examples:\n'
+-	printf '  sudo bash %s /dev/sdX\n' "$0"
+-	printf '  sudo bash %s /dev/sdX1\n' "$0"
+-	printf '  sudo bash %s /dev/sdX /path/to/debian-trixie-a7s.img\n' "$0"
+-	printf '  sudo bash %s /dev/sdX /path/to/boot0_sdcard_sun60iw2p1.bin /path/to/fip.bin\n' "$0"
+-	printf '  bash %s --dry-run /dev/sdX /path/to/debian-trixie-a7s.img\n' "$0"
+-}
+-
+-die() {
+-	printf 'ERROR: %s\n' "$*" >&2
+-	exit 1
+-}
+-
+-info() {
+-	printf '%s\n' "$*"
+-}
+-
+-check_device_size() {
+-	local device="$1"
+-
+-	DEVICE_SIZE="$(blockdev --getsize64 "$device" 2>/dev/null || true)"
+-	[ -n "$DEVICE_SIZE" ] || die "cannot read target capacity: $device"
+-
+-	info "device size : $DEVICE_SIZE bytes"
+-	if [ "$FORCE" -eq 0 ] && [ "$DEVICE_SIZE" -ge "$MAX_DEVICE_BYTES" ]; then
+-		die "target is >= 80GB, not treating it as an SD card without --force: $device"
+-	fi
++	printf 'Layout: boot0 LBA %s, FIP backup LBA %s, FIP primary LBA %s, rootfs LBA %s.\n' \
++		"$BOOT0_SECTOR" "$FIP_BACKUP_SECTOR" "$FIP_PRIMARY_SECTOR" "$ROOTFS_SECTOR"
++	printf 'Components are unmounted, written, direct-I/O read back, then extlinux.conf is published.\n'
+ }
+ 
+ looks_like_disk_image() {
+-	local image="$1"
+-	local image_size magic
+-
++	local image="$1" image_size magic
+ 	case "$image" in
+ 		*.img|*.IMG) return 0 ;;
+ 	esac
+-
+ 	[ -f "$image" ] || return 1
+-	image_size="$(stat -c '%s' "$image" 2>/dev/null || true)"
++	image_size="$(file_size "$image" 2>/dev/null || true)"
+ 	[ -n "$image_size" ] || return 1
+ 	[ "$image_size" -gt "$FIP_MAX_BYTES" ] || return 1
+-	magic="$(dd if="$image" bs=1 skip=510 count=2 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+-	[ "$magic" = 55aa ]
+-}
+-
+-mounted_device_paths() {
+-	local output
+-
+-	output="$(lsblk -nrpo MOUNTPOINT "$1" 2>/dev/null)" || return 1
+-	[ -z "$output" ] || printf '%s\n' "$output"
+-}
+-
+-unmount_device_tree() {
+-	local device="$1"
+-	local output
+-	local -a mountpoints=()
+-	local index
+-
+-	output="$(mounted_device_paths "$device")" || die "cannot query mount points: $device"
+-	[ -z "$output" ] || mapfile -t mountpoints <<<"$output"
+-	for ((index = ${#mountpoints[@]} - 1; index >= 0; index--)); do
+-		[ -n "${mountpoints[index]}" ] || continue
+-		info "unmounting  : ${mountpoints[index]}"
+-		umount -- "${mountpoints[index]}" || die "failed to unmount ${mountpoints[index]} from $device"
+-	done
+-
+-	output="$(mounted_device_paths "$device")" || die "cannot query mount points: $device"
+-	[ -z "$output" ] || die "target is still mounted at $output: $device"
++	magic="$(dd if="$image" bs=1 skip=510 count=2 status=none 2>/dev/null |
++		od -An -tx1 | tr -d ' \n')"
++	[ "$magic" = "$MBR_MAGIC" ]
+ }
+ 
+ parse_args() {
+@@ -141,12 +60,11 @@
+ 		esac
+ 		shift
+ 	done
+-
+ 	[ "$#" -ge 1 ] || { usage; exit 2; }
+ 	[ "$#" -le 3 ] || die "too many arguments"
+ 	DEVICE="$1"
+ 	shift
+-	PART_HINT=""
++
+ 	if [ "$#" -ge 1 ] && looks_like_disk_image "$1"; then
+ 		[ "$#" -eq 1 ] || die "full-disk image mode accepts exactly one image"
+ 		MODE=full-image
+@@ -157,15 +75,14 @@
+ 		FIP_IMAGE="${2:-$DEFAULT_FIP}"
+ 	fi
+ 	resolve_whole_disk
++	TARGET="$DEVICE"
+ }
+ 
+ resolve_whole_disk() {
+ 	local device_type parent
+-
+ 	[ -b "$DEVICE" ] || return 0
+ 	device_type="$(lsblk -dnro TYPE "$DEVICE" 2>/dev/null || true)"
+ 	[ "$device_type" = part ] || return 0
+-
+ 	parent="$(lsblk -dnro PKNAME "$DEVICE" 2>/dev/null || true)"
+ 	[ -n "$parent" ] || die "cannot find parent disk for partition: $DEVICE"
+ 	PART_HINT="$DEVICE"
+@@ -177,26 +94,19 @@
+ 	printf '%s\n' "${DEVICE#/dev/}"
+ }
+ 
+-# True if SOURCE (/dev/sde1) is a partition of $DEVICE (/dev/sde).
+ source_on_target_disk() {
+-	local source="$1"
+-	local parent
+-
++	local source="$1" parent
+ 	[ -n "$source" ] || return 1
+ 	[ -b "$source" ] || return 1
+-	if [ "$source" = "$DEVICE" ]; then
+-		return 0
+-	fi
++	[ "$source" = "$DEVICE" ] && return 0
+ 	parent="$(lsblk -dnro PKNAME "$source" 2>/dev/null || true)"
+ 	[ "$parent" = "$(disk_name)" ]
+ }
+ 
+-# Refuse host OS trees even if a card were mounted there.
+ is_system_mount() {
+-	local mp="$1"
+-
+-	[ -n "$mp" ] || return 0
+-	case "$mp" in
++	local mountpoint="$1"
++	[ -n "$mountpoint" ] || return 0
++	case "$mountpoint" in
+ 		/|/boot|/boot/*|/home|/usr|/usr/*|/var|/var/*|/etc|/etc/*|\
+ 		/opt|/opt/*|/root|/root/*|/tmp|/tmp/*|/srv|/srv/*|/snap|/snap/*|\
+ 		/sys|/sys/*|/proc|/proc/*|/dev|/dev/*|/lib|/lib/*|/lib64|/lib64/*|\
+@@ -213,268 +123,152 @@
+ 	return 1
+ }
+ 
+-extlinux_dir_on_mount() {
+-	local mp="$1"
++check_device_size() {
++	DEVICE_SIZE="$(blockdev --getsize64 "$DEVICE" 2>/dev/null || true)"
++	[ -n "$DEVICE_SIZE" ] || die "cannot read target capacity: $DEVICE"
++	info "device size : $DEVICE_SIZE bytes"
++	if [ "$FORCE" -eq 0 ] && [ "$DEVICE_SIZE" -ge "$MAX_DEVICE_BYTES" ]; then
++		die "target is >= 80GB, not treating it as an SD card without --force: $DEVICE"
++	fi
++}
+ 
+-	if [ -f "$mp/extlinux/extlinux.conf" ] || [ -d "$mp/extlinux" ]; then
+-		printf '%s\n' "$mp/extlinux"
+-		return 0
+-	fi
+-	if [ -f "$mp/boot/extlinux/extlinux.conf" ] || [ -d "$mp/boot/extlinux" ]; then
+-		printf '%s\n' "$mp/boot/extlinux"
+-		return 0
++validate_device() {
++	local device_type removable transport
++	if [ "$DRY_RUN" -eq 1 ]; then
++		[ ! -b "$DEVICE" ] || check_device_size
++		return
+ 	fi
+-	return 1
++	[ "$(id -u)" -eq 0 ] || die "run as root: sudo bash $0 $DEVICE"
++	[ -b "$DEVICE" ] || die "target is not a block device: $DEVICE"
++	device_type="$(lsblk -dnro TYPE "$DEVICE" 2>/dev/null || true)"
++	[ "$device_type" = disk ] || die "target must be a whole disk device: $DEVICE"
++	removable="$(lsblk -dnro RM "$DEVICE" 2>/dev/null || true)"
++	transport="$(lsblk -dnro TRAN "$DEVICE" 2>/dev/null || true)"
++	if [ "$FORCE" -eq 0 ] && [ "$removable" != 1 ] && [ "$transport" != usb ]; then
++		die "target does not look removable/USB; use --force only for the SD card: $DEVICE"
++	fi
++	check_device_size
+ }
+ 
+-# Walk only this disk's current mounts. Never invent a path on the host.
+ discover_extlinux() {
+-	local mp source dir found_conf="" found_dir=""
+-
++	local mountpoint source found_conf="" found_dir="" found_rel=""
+ 	EXTLINUX_DIR=""
++	EXTLINUX_SOURCE=""
++	EXTLINUX_REL=""
+ 	[ -b "$DEVICE" ] || return 0
+-
+-	while IFS= read -r mp; do
+-		[ -n "$mp" ] || continue
+-		if is_system_mount "$mp"; then
+-			info "skip system mount: $mp"
++	while IFS= read -r mountpoint; do
++		[ -n "$mountpoint" ] || continue
++		if is_system_mount "$mountpoint"; then
++			info "skip system mount: $mountpoint"
+ 			continue
+ 		fi
+-		source="$(findmnt -n -o SOURCE --target "$mp" 2>/dev/null || true)"
++		source="$(findmnt -n -o SOURCE --target "$mountpoint" 2>/dev/null || true)"
+ 		if ! source_on_target_disk "$source"; then
+-			info "skip mount not on $DEVICE: $mp ($source)"
++			info "skip mount not on $DEVICE: $mountpoint ($source)"
+ 			continue
+ 		fi
+-		dir="$(extlinux_dir_on_mount "$mp" || true)"
+-		[ -n "$dir" ] || continue
+-		if [ -f "$dir/extlinux.conf" ]; then
+-			found_conf="$dir"
++		if [ -f "$mountpoint/extlinux/extlinux.conf" ]; then
++			found_conf="$mountpoint/extlinux"
++			found_rel="extlinux"
++		elif [ -d "$mountpoint/extlinux" ]; then
++			found_dir="$mountpoint/extlinux"
++			found_rel="extlinux"
++		elif [ -f "$mountpoint/boot/extlinux/extlinux.conf" ]; then
++			found_conf="$mountpoint/boot/extlinux"
++			found_rel="boot/extlinux"
++		elif [ -d "$mountpoint/boot/extlinux" ]; then
++			found_dir="$mountpoint/boot/extlinux"
++			found_rel="boot/extlinux"
++		else
++			continue
++		fi
++		EXTLINUX_SOURCE="$source"
++		EXTLINUX_REL="$found_rel"
++		if [ -n "$found_conf" ]; then
++			EXTLINUX_DIR="$found_conf"
+ 			break
+ 		fi
+-		[ -n "$found_dir" ] || found_dir="$dir"
+-	done < <(mounted_device_paths "$DEVICE")
+-
+-	if [ -n "$found_conf" ]; then
+-		EXTLINUX_DIR="$found_conf"
+-	else
+ 		EXTLINUX_DIR="$found_dir"
+-	fi
+-
++	done < <(mounted_device_paths "$DEVICE")
+ 	if [ -n "$EXTLINUX_DIR" ]; then
+-		info "found extlinux: $EXTLINUX_DIR"
++		info "found extlinux: $EXTLINUX_DIR ($EXTLINUX_SOURCE)"
+ 	else
+ 		info "no extlinux directory mounted on $DEVICE"
+ 	fi
+ }
+ 
+-validate_image() {
+-	local image="$1"
+-	local max_bytes="$2"
+-	local name="$3"
+-	local magic
+-
+-	[ -f "$image" ] || die "$name image not found: $image"
+-	[ -r "$image" ] || die "$name image is not readable: $image"
+-	IMAGE_SIZE="$(stat -c '%s' "$image")"
+-	[ "$IMAGE_SIZE" -gt 0 ] || die "$name image is empty: $image"
+-	[ $((IMAGE_SIZE % BLOCK_SIZE)) -eq 0 ] || die "$name image is not 512-byte aligned: $IMAGE_SIZE"
+-	[ "$IMAGE_SIZE" -le "$max_bytes" ] || die "$name image exceeds $max_bytes bytes: $IMAGE_SIZE"
+-
+-	case "$name" in
+-		boot0)
+-			magic="$(dd if="$image" bs=1 skip=4 count=8 status=none 2>/dev/null || true)"
+-			[ "$magic" = "eGON.BT0" ] || die "boot0 image magic is not eGON.BT0: $image"
+-			;;
+-		fip)
+-			magic="$(dd if="$image" bs=1 count=4 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+-			[ "$magic" = "010064aa" ] || die "fip image TOC magic is not 0xaa640001: $image"
+-			;;
+-	esac
+-}
+-
+-validate_disk_image() {
+-	local magic
+-
+-	[ -f "$DISK_IMAGE" ] || die "disk image not found: $DISK_IMAGE"
+-	[ -r "$DISK_IMAGE" ] || die "disk image is not readable: $DISK_IMAGE"
+-	DISK_IMAGE_SIZE="$(stat -c '%s' "$DISK_IMAGE")"
+-	[ "$DISK_IMAGE_SIZE" -gt "$FIP_MAX_BYTES" ] || \
+-		die "disk image is too small to be a full-disk image: $DISK_IMAGE_SIZE bytes"
+-	[ $((DISK_IMAGE_SIZE % BLOCK_SIZE)) -eq 0 ] || \
+-		die "disk image is not 512-byte aligned: $DISK_IMAGE_SIZE"
+-	magic="$(dd if="$DISK_IMAGE" bs=1 skip=510 count=2 status=none 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+-	[ "$magic" = 55aa ] || die "disk image has no MBR/GPT boot signature 0x55aa: $DISK_IMAGE"
+-}
+-
+ validate_disk_image_target() {
+-	local source
+-
+ 	[ "$MODE" = full-image ] || return 0
++	DISK_IMAGE_SIZE="$(file_size "$DISK_IMAGE")"
+ 	if [ "$DEVICE_SIZE" -gt 0 ] && [ "$DISK_IMAGE_SIZE" -gt "$DEVICE_SIZE" ]; then
+ 		die "disk image ($DISK_IMAGE_SIZE bytes) is larger than target ($DEVICE_SIZE bytes)"
+ 	fi
+-
+-	# Refuse an image stored on the card that is about to be overwritten.
+ 	[ -b "$DEVICE" ] || return 0
++	local source
+ 	source="$(findmnt -n -o SOURCE --target "$DISK_IMAGE" 2>/dev/null || true)"
+ 	if source_on_target_disk "$source"; then
+ 		die "disk image is stored on target device $DEVICE: $DISK_IMAGE"
+ 	fi
+ }
+ 
+-validate_device() {
+-	local device_type removable transport
+-
+-	if [ "$DRY_RUN" -eq 1 ]; then
+-		[ ! -b "$DEVICE" ] || check_device_size "$DEVICE"
+-		return
+-	fi
+-
+-	[ "$(id -u)" -eq 0 ] || die "run as root, for example: sudo bash $0 $DEVICE"
+-	[ -b "$DEVICE" ] || die "target is not a block device: $DEVICE"
+-	device_type="$(lsblk -dnro TYPE "$DEVICE" 2>/dev/null || true)"
+-	[ "$device_type" = disk ] || die "target must be a whole disk device, not a partition: $DEVICE"
+-
+-	removable="$(lsblk -dnro RM "$DEVICE" 2>/dev/null || true)"
+-	transport="$(lsblk -dnro TRAN "$DEVICE" 2>/dev/null || true)"
+-	if [ "$FORCE" -eq 0 ] && [ "$removable" != 1 ] && [ "$transport" != usb ]; then
+-		die "target does not look removable/USB; use --force only if this is definitely the SD card: $DEVICE"
+-	fi
+-
+-	check_device_size "$DEVICE"
+-}
+-
+ show_plan() {
+ 	if [ "$MODE" = full-image ]; then
+ 		info "mode        : full-disk image"
+ 		info "disk image  : $DISK_IMAGE"
+ 		info "image size  : $DISK_IMAGE_SIZE bytes"
++		info "sha256      : $DISK_IMAGE_SHA256"
+ 		info "target      : $DEVICE"
+-		info "write       : entire image, including partition table and rootfs, bs=$FULL_IMAGE_BLOCK_SIZE"
+-		command -v sha256sum >/dev/null 2>&1 && sha256sum "$DISK_IMAGE"
++		info "write       : whole image, then direct-I/O SHA-256 readback"
+ 		if [ "$DRY_RUN" -eq 1 ]; then
+-			info "dry-run: dd if=\"$DISK_IMAGE\" of=\"$DEVICE\" bs=$FULL_IMAGE_BLOCK_SIZE conv=fsync status=progress"
++			info "DRY RUN: no data written"
+ 		fi
+ 		return
+ 	fi
+-
+ 	info "mode        : boot0/FIP update"
+-	info "boot0 image : $BOOT0_IMAGE"
+-	info "boot0 size  : $(stat -c '%s' "$BOOT0_IMAGE") bytes"
+-	info "fip image   : $FIP_IMAGE"
+-	info "fip size    : $(stat -c '%s' "$FIP_IMAGE") bytes"
++	info "boot0 image : $BOOT0_IMAGE ($(file_size "$BOOT0_IMAGE") bytes)"
++	info "boot0 sha256: $(file_hash "$BOOT0_IMAGE")"
++	info "fip image   : $FIP_IMAGE ($(file_size "$FIP_IMAGE") bytes)"
++	info "fip sha256  : $(file_hash "$FIP_IMAGE")"
+ 	info "target      : $DEVICE"
+-	info "write       : boot0 @ sector $BOOT0_SECTOR, fip @ $FIP_PRIMARY_SECTOR (primary) / $FIP_BACKUP_SECTOR (backup), bs=$BLOCK_SIZE"
+-	if [ -f "$DEFAULT_EXTLINUX" ]; then
+-		if [ -n "$EXTLINUX_DIR" ]; then
+-			info "extlinux    : $DEFAULT_EXTLINUX -> $EXTLINUX_DIR/extlinux.conf"
+-		else
+-			info "extlinux    : not found on a mounted partition of $DEVICE (will not guess / or /boot)"
+-		fi
++	info "layout      : boot0 @ $BOOT0_SECTOR, fip @ $FIP_PRIMARY_SECTOR primary / $FIP_BACKUP_SECTOR backup"
++	if [ -n "$EXTLINUX_SOURCE" ]; then
++		info "extlinux    : $EXTLINUX_DIR, published after component verification"
++	else
++		info "extlinux    : not found on $DEVICE; no config update"
+ 	fi
+-	command -v sha256sum >/dev/null 2>&1 && {
+-		sha256sum "$BOOT0_IMAGE" "$FIP_IMAGE"
+-	}
+ 	if [ "$DRY_RUN" -eq 1 ]; then
+-		info "dry-run: dd if=\"$BOOT0_IMAGE\" of=\"$DEVICE\" bs=$BLOCK_SIZE seek=$BOOT0_SECTOR conv=notrunc,fsync status=progress"
+-		info "dry-run: dd if=\"$FIP_IMAGE\" of=\"$DEVICE\" bs=$BLOCK_SIZE seek=$FIP_PRIMARY_SECTOR conv=notrunc,fsync status=progress"
+-		info "dry-run: dd if=\"$FIP_IMAGE\" of=\"$DEVICE\" bs=$BLOCK_SIZE seek=$FIP_BACKUP_SECTOR conv=notrunc,fsync status=progress"
+-		if [ -n "$EXTLINUX_DIR" ]; then
+-			info "dry-run: cp $DEFAULT_EXTLINUX $EXTLINUX_DIR/extlinux.conf"
+-		fi
++		info "DRY RUN: no data written"
+ 	fi
+ }
+ 
+ confirm_write() {
+ 	[ "$YES" -eq 1 ] && return
+ 	if [ "$MODE" = full-image ]; then
+-		printf 'This will overwrite the entire device %s, including its partition table and all filesystems. Type YES to continue: ' "$DEVICE"
+-		read -r ANSWER
+-		[ "$ANSWER" = YES ] || die "aborted"
+-		return
+-	fi
+-	printf 'This will overwrite boot0 and FIP on %s' "$DEVICE"
+-	if [ -n "$EXTLINUX_DIR" ]; then
+-		printf ', and %s/extlinux.conf' "$EXTLINUX_DIR"
++		printf 'Overwrite the entire device %s? Type YES: ' "$DEVICE"
++	else
++		printf 'Overwrite boot0 and FIP on %s? Type YES: ' "$DEVICE"
+ 	fi
+-	printf '. Type YES to continue: '
+-	read -r ANSWER
+-	[ "$ANSWER" = YES ] || die "aborted"
+-}
+-
+-write_image() {
+-	local image="$1"
+-	local sector="$2"
+-	local label="$3"
+-
+-	dd if="$image" of="$DEVICE" bs="$BLOCK_SIZE" seek="$sector" conv=notrunc,fsync status=progress
+-	info "$label written to $DEVICE at sector $sector"
+-}
+-
+-write_disk_image() {
+-	dd if="$DISK_IMAGE" of="$DEVICE" bs="$FULL_IMAGE_BLOCK_SIZE" conv=fsync status=progress
+-	info "full-disk image written to $DEVICE"
+-	sync "$DEVICE" || sync
+-}
+-
+-update_extlinux() {
+-	local dest source
+-
+-	[ -f "$DEFAULT_EXTLINUX" ] || {
+-		info "no $DEFAULT_EXTLINUX, skipping extlinux update"
+-		return
+-	}
+-
+-	[ -n "$EXTLINUX_DIR" ] || {
+-		info "extlinux directory not found on $DEVICE; not writing to a guessed system path"
+-		return
+-	}
+-
+-	if is_system_mount "$EXTLINUX_DIR" || is_system_mount "${EXTLINUX_DIR%/extlinux}" || \
+-	   is_system_mount "${EXTLINUX_DIR%/boot/extlinux}"; then
+-		die "refusing to write extlinux.conf under system path: $EXTLINUX_DIR"
+-	fi
+-
+-	source="$(findmnt -n -o SOURCE --target "$EXTLINUX_DIR" 2>/dev/null || true)"
+-	source_on_target_disk "$source" || \
+-		die "refusing to write $EXTLINUX_DIR: backing device $source is not on $DEVICE"
+-
+-	[ -d "$EXTLINUX_DIR" ] || die "extlinux directory disappeared: $EXTLINUX_DIR"
+-	dest="$EXTLINUX_DIR/extlinux.conf"
+-	cp -a "$DEFAULT_EXTLINUX" "$dest"
+-	sync "$dest"
+-	info "extlinux.conf written to $dest"
+-	info "append line :"
+-	grep -E '^[[:space:]]*append ' "$dest" || true
+-}
+-
+-write_all() {
+-	update_extlinux
+-	unmount_device_tree "$DEVICE"
+-	write_image "$BOOT0_IMAGE" "$BOOT0_SECTOR" "boot0"
+-	write_image "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip (primary)"
+-	write_image "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip (backup)"
+-	sync "$DEVICE" || sync
++	read -r answer
++	[ "$answer" = YES ] || die "aborted"
+ }
+ 
+ parse_args "$@"
++validate_device
+ if [ "$MODE" = full-image ]; then
+-	validate_disk_image
++	validate_disk_image_file "$DISK_IMAGE"
++	DISK_IMAGE_SIZE="$(file_size "$DISK_IMAGE")"
++	DISK_IMAGE_SHA256="$(file_hash "$DISK_IMAGE")"
++	validate_disk_image_target
+ else
+-	validate_image "$BOOT0_IMAGE" "$BOOT0_MAX_BYTES" "boot0"
+-	validate_image "$FIP_IMAGE" "$FIP_MAX_BYTES" "fip"
+-fi
+-validate_device
+-validate_disk_image_target
+-if [ "$MODE" = components ]; then
++	validate_boot0_file "$BOOT0_IMAGE"
++	validate_fip_file "$FIP_IMAGE"
+ 	discover_extlinux
+ fi
+ show_plan
+ [ "$DRY_RUN" -eq 1 ] && exit 0
+ confirm_write
+ if [ "$MODE" = full-image ]; then
+-	unmount_device_tree "$DEVICE"
+-	write_disk_image
++	write_full_image "$DISK_IMAGE"
+ else
+-	write_all
++	write_components
+ fi
+--- /dev/null
++++ b/tools/host/flash-lib.sh
+@@ -0,0 +1,282 @@
++#!/usr/bin/env bash
++# Shared host-flash layout and copy primitives.
++
++BLOCK_SIZE=512
++BOOT0_SECTOR=256
++FIP_PRIMARY_SECTOR=32800
++FIP_BACKUP_SECTOR=24576
++ROOTFS_SECTOR=65536
++BOOT0_MAX_BYTES=$((256 * 1024))
++FIP_MAX_BYTES=$((2 * 1024 * 1024))
++MAX_DEVICE_BYTES=$((80 * 1000 * 1000 * 1000))
++FULL_IMAGE_BLOCK_SIZE=$((4 * 1024 * 1024))
++FIP_TOC_MAGIC=010064aa
++MBR_MAGIC=55aa
++
++die() {
++	printf 'ERROR: %s\n' "$*" >&2
++	exit 1
++}
++
++info() {
++	printf '%s\n' "$*"
++}
++
++file_size() {
++	stat -c '%s' "$1"
++}
++
++file_hash() {
++	sha256sum "$1" | awk '{print $1}'
++}
++
++validate_boot0_file() {
++	local image="$1" size magic
++	[ -f "$image" ] || die "boot0 image not found: $image"
++	size="$(file_size "$image")"
++	[ "$size" -gt 0 ] || die "boot0 image is empty: $image"
++	[ "$size" -le "$BOOT0_MAX_BYTES" ] || \
++		die "boot0 image exceeds $BOOT0_MAX_BYTES bytes: $size"
++	[ $((size % BLOCK_SIZE)) -eq 0 ] || \
++		die "boot0 image is not 512-byte aligned: $size"
++	magic="$(dd if="$image" bs=1 skip=4 count=8 status=none)"
++	[ "$magic" = "eGON.BT0" ] || die "boot0 magic is not eGON.BT0: $image"
++}
++
++validate_fip_file() {
++	local image="$1" size magic
++	[ -f "$image" ] || die "FIP image not found: $image"
++	size="$(file_size "$image")"
++	[ "$size" -gt 0 ] || die "FIP image is empty: $image"
++	[ "$size" -le "$FIP_MAX_BYTES" ] || \
++		die "FIP image exceeds $FIP_MAX_BYTES bytes: $size"
++	[ $((size % BLOCK_SIZE)) -eq 0 ] || \
++		die "FIP image is not 512-byte aligned: $size"
++	magic="$(dd if="$image" bs=1 count=4 status=none | od -An -tx1 | tr -d ' \n')"
++	[ "$magic" = "$FIP_TOC_MAGIC" ] || die "FIP magic is not 0xaa640001: $image"
++}
++
++validate_disk_image_file() {
++	local image="$1" size magic
++	[ -f "$image" ] || die "disk image not found: $image"
++	size="$(file_size "$image")"
++	[ "$size" -gt "$FIP_MAX_BYTES" ] || \
++		die "disk image is too small: $size bytes"
++	[ $((size % BLOCK_SIZE)) -eq 0 ] || \
++		die "disk image is not 512-byte aligned: $size"
++	magic="$(dd if="$image" bs=1 skip=510 count=2 status=none | od -An -tx1 | tr -d ' \n')"
++	[ "$magic" = "$MBR_MAGIC" ] || die "disk image has no MBR signature 0x55aa: $image"
++}
++
++mounted_device_paths() {
++	local output
++	output="$(lsblk -nrpo MOUNTPOINT "$1" 2>/dev/null)" || return 1
++	[ -z "$output" ] || printf '%s\n' "$output"
++}
++
++unmount_device_tree() {
++	local device="$1" output
++	local -a mountpoints=()
++	local index
++
++	output="$(mounted_device_paths "$device")" || \
++		die "cannot query mount points: $device"
++	[ -z "$output" ] || mapfile -t mountpoints <<<"$output"
++	for ((index = ${#mountpoints[@]} - 1; index >= 0; index--)); do
++		[ -n "${mountpoints[index]:-}" ] || continue
++		info "unmounting  : ${mountpoints[index]}"
++		umount -- "${mountpoints[index]}" || \
++			die "failed to unmount ${mountpoints[index]} from $device"
++	done
++
++	output="$(mounted_device_paths "$device")" || \
++		die "cannot recheck mount points: $device"
++	[ -z "$output" ] || die "target is still mounted at $output: $device"
++}
++
++sync_target() {
++	sync "${TARGET:-${DEVICE:-}}" 2>/dev/null || sync
++}
++
++write_verified_range() {
++	local image="$1"
++	local sector="$2"
++	local label="$3"
++	local target="${TARGET:-${DEVICE:-}}"
++	local image_size blocks source_before source_after readback_hash
++	local tmp err
++
++	[ -n "$target" ] || die "$label target is not set"
++	[ -f "$image" ] || die "$label source not found: $image"
++	image_size="$(file_size "$image")"
++	[ "$image_size" -gt 0 ] || die "$label source is empty: $image"
++	[ $((image_size % BLOCK_SIZE)) -eq 0 ] || \
++		die "$label source is not 512-byte aligned: $image_size"
++	blocks=$((image_size / BLOCK_SIZE))
++
++	source_before="$(file_hash "$image")"
++	if ! dd if="$image" of="$target" bs="$BLOCK_SIZE" seek="$sector" \
++		count="$blocks" conv=notrunc,fsync status=none; then
++		die "$label write failed: $target at sector $sector"
++	fi
++	sync_target
++	source_after="$(file_hash "$image")"
++	[ "$source_before" = "$source_after" ] || \
++		die "$label source changed during write: $image"
++
++	tmp="$(mktemp "${TMPDIR:-/tmp}/a7s-flash-readback.XXXXXX")"
++	err="$(mktemp "${TMPDIR:-/tmp}/a7s-flash-readback-err.XXXXXX")"
++	if ! dd if="$target" of="$tmp" bs="$BLOCK_SIZE" skip="$sector" \
++		count="$blocks" iflag=direct,fullblock status=none 2>"$err"; then
++		local reason
++		reason="$(tr '\n' ' ' <"$err")"
++		rm -f "$tmp" "$err"
++		die "$label direct readback failed: ${reason:-short read}"
++	fi
++	if [ "$(file_size "$tmp")" -ne "$image_size" ]; then
++		rm -f "$tmp" "$err"
++		die "$label short target readback at sector $sector"
++	fi
++	readback_hash="$(file_hash "$tmp")"
++	if [ "$readback_hash" != "$source_before" ]; then
++		rm -f "$tmp" "$err"
++		die "$label readback SHA-256 mismatch at sector $sector"
++	fi
++	if ! cmp -s "$image" "$tmp"; then
++		rm -f "$tmp" "$err"
++		die "$label readback byte mismatch at sector $sector"
++	fi
++	rm -f "$tmp" "$err"
++	info "$label verified at sector $sector: sha256=$source_before"
++}
++
++publish_extlinux() {
++	local source="$1"
++	local relative_dir="$2"
++	local config="$3"
++	local mount_root destination staged
++
++	[ -n "$source" ] || die "extlinux partition is not set"
++	[ -n "$relative_dir" ] || die "extlinux relative directory is not set"
++	[ -s "$config" ] || die "extlinux config not found: $config"
++
++	mount_root="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-mount.XXXXXX")"
++	if ! mount -o rw "$source" "$mount_root"; then
++		rm -rf "$mount_root"
++		die "cannot mount extlinux partition: $source"
++	fi
++	destination="$mount_root/$relative_dir"
++	if [ ! -d "$destination" ]; then
++		if ! umount -- "$mount_root"; then
++			die "extlinux directory is missing and unmount failed: $mount_root"
++		fi
++		rm -rf "$mount_root"
++		die "extlinux directory disappeared: $relative_dir on $source"
++	fi
++
++	staged="$destination/.extlinux.conf.new.$$"
++	if ! cp -- "$config" "$staged"; then
++		if ! umount -- "$mount_root"; then
++			die "cannot stage config and unmount failed: $mount_root"
++		fi
++		rm -rf "$mount_root"
++		die "cannot stage extlinux config on $source"
++	fi
++	chmod 644 "$staged"
++	sync "$staged" 2>/dev/null || sync
++	if ! mv -f -- "$staged" "$destination/extlinux.conf"; then
++		if ! umount -- "$mount_root"; then
++			die "cannot publish config and unmount failed: $mount_root"
++		fi
++		rm -rf "$mount_root"
++		die "cannot publish extlinux config on $source"
++	fi
++	sync "$destination/extlinux.conf" 2>/dev/null || sync
++	if ! cmp -s "$config" "$destination/extlinux.conf"; then
++		if ! umount -- "$mount_root"; then
++			die "published config mismatch and unmount failed: $mount_root"
++		fi
++		rm -rf "$mount_root"
++		die "published extlinux config does not match source"
++	fi
++	if ! umount -- "$mount_root"; then
++		die "cannot unmount extlinux partition after publish; mount kept: $mount_root"
++	fi
++	rm -rf "$mount_root"
++	info "extlinux.conf published to $source/$relative_dir/extlinux.conf"
++}
++
++write_components() {
++	local target="${TARGET:-${DEVICE:-}}"
++	validate_boot0_file "$BOOT0_IMAGE"
++	validate_fip_file "$FIP_IMAGE"
++	unmount_device_tree "$DEVICE"
++	write_verified_range "$BOOT0_IMAGE" "$BOOT0_SECTOR" boot0
++	write_verified_range "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip primary"
++	write_verified_range "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip backup"
++	sync_target
++	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
++		publish_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$DEFAULT_EXTLINUX" || \
++			die "boot images verified, but extlinux publication failed"
++	fi
++	info "PASS: boot0 and both FIP copies match their source SHA-256"
++}
++
++verify_full_image() {
++	local image="$1"
++	local image_size full_blocks tail_bytes tail_blocks skip_sectors
++	local target="${TARGET:-${DEVICE:-}}"
++	local target_hash
++
++	[ -n "$target" ] || die "disk image target is not set"
++	[ -f "$image" ] || die "disk image not found: $image"
++	image_size="$(file_size "$image")"
++	[ $((image_size % BLOCK_SIZE)) -eq 0 ] || \
++		die "disk image is not 512-byte aligned: $image_size"
++	full_blocks=$((image_size / FULL_IMAGE_BLOCK_SIZE))
++	tail_bytes=$((image_size % FULL_IMAGE_BLOCK_SIZE))
++	tail_blocks=$((tail_bytes / BLOCK_SIZE))
++	skip_sectors=$((full_blocks * (FULL_IMAGE_BLOCK_SIZE / BLOCK_SIZE)))
++
++	if ! target_hash="$({
++		if [ "$full_blocks" -gt 0 ]; then
++			dd if="$target" bs="$FULL_IMAGE_BLOCK_SIZE" count="$full_blocks" \
++				iflag=direct,fullblock status=none
++		fi
++		if [ "$tail_blocks" -gt 0 ]; then
++			dd if="$target" bs="$BLOCK_SIZE" skip="$skip_sectors" \
++				count="$tail_blocks" iflag=direct,fullblock status=none
++		fi
++	} | sha256sum | awk '{print $1}')"; then
++		die "disk image readback failed at $(file_size "$image") bytes"
++	fi
++	[ "$target_hash" = "$DISK_IMAGE_SHA256" ] || \
++		die "disk image readback SHA-256 mismatch"
++	info "disk image verified: sha256=$target_hash"
++}
++
++write_full_image() {
++	local image="$1"
++	local image_size full_blocks tail_bytes tail_blocks skip_sectors
++	local target="${TARGET:-${DEVICE:-}}"
++
++	unmount_device_tree "$DEVICE"
++	image_size="$(file_size "$image")"
++	full_blocks=$((image_size / FULL_IMAGE_BLOCK_SIZE))
++	tail_bytes=$((image_size % FULL_IMAGE_BLOCK_SIZE))
++	tail_blocks=$((tail_bytes / BLOCK_SIZE))
++	skip_sectors=$((full_blocks * (FULL_IMAGE_BLOCK_SIZE / BLOCK_SIZE)))
++	if [ "$full_blocks" -gt 0 ]; then
++		dd if="$image" of="$target" bs="$FULL_IMAGE_BLOCK_SIZE" \
++			count="$full_blocks" conv=fsync status=none || \
++			die "disk image write failed"
++	fi
++	if [ "$tail_blocks" -gt 0 ]; then
++		dd if="$image" of="$target" bs="$BLOCK_SIZE" seek="$skip_sectors" \
++			count="$tail_blocks" conv=notrunc,fsync status=none || \
++			die "disk image tail write failed"
++	fi
++	sync_target
++	verify_full_image "$image"
++	info "PASS: full disk image matches source SHA-256"
++}
