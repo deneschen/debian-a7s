@@ -85,43 +85,108 @@ fi
 
 image_before="$(sha256sum "$IMAGE" | awk '{print $1}')"
 dtb_before="$(sha256sum "$DTB" | awk '{print $1}')"
-install -d "$ROOTFS/extlinux"
-install -m 644 "$IMAGE" "$ROOTFS/extlinux/Image"
-install -m 644 "$DTB" "$ROOTFS/extlinux/sunxi.dtb"
-cmp -s "$IMAGE" "$ROOTFS/extlinux/Image" || die "installed Image differs from source"
-cmp -s "$DTB" "$ROOTFS/extlinux/sunxi.dtb" || die "installed DTB differs from source"
-[ "$image_before" = "$(sha256sum "$IMAGE" | awk '{print $1}')" ] || \
-	die "kernel Image changed during copy"
-[ "$dtb_before" = "$(sha256sum "$DTB" | awk '{print $1}')" ] || \
-	die "kernel DTB changed during copy"
+install -d "$ROOTFS/extlinux" "$ROOTFS/lib/modules"
 
-stage="$(mktemp -d "$ROOTFS/.a7s-modules.XXXXXX")"
-cleanup() {
-	rm -rf "$stage"
+stage_root="$(mktemp -d "$ROOTFS/.a7s-kernel-stage.XXXXXX")"
+txn_root="$(mktemp -d "$ROOTFS/.a7s-kernel-txn.XXXXXX")"
+new_root="$txn_root/new"
+backup_root="$txn_root/backup"
+mkdir -p "$new_root/extlinux" "$new_root/lib/modules" \
+	"$backup_root/extlinux" "$backup_root/lib/modules"
+
+image_backed_up=0
+dtb_backed_up=0
+modules_backed_up=0
+image_installed=0
+dtb_installed=0
+modules_installed=0
+manifest_backed_up=0
+manifest_absent=0
+manifest_replaced=0
+manifest_tmp=""
+
+rollback() {
+	local rc=$?
+	trap - EXIT
+	set +e
+	printf 'ERROR: kernel installation failed; rolling back\n' >&2
+	if [ "$image_installed" -eq 1 ]; then
+		rm -rf "$ROOTFS/extlinux/Image"
+	fi
+	if [ "$dtb_installed" -eq 1 ]; then
+		rm -rf "$ROOTFS/extlinux/sunxi.dtb"
+	fi
+	if [ "$modules_installed" -eq 1 ]; then
+		rm -rf "$moddir"
+	fi
+	if [ "$image_backed_up" -eq 1 ]; then
+		mv "$backup_root/extlinux/Image" "$ROOTFS/extlinux/Image"
+	fi
+	if [ "$dtb_backed_up" -eq 1 ]; then
+		mv "$backup_root/extlinux/sunxi.dtb" "$ROOTFS/extlinux/sunxi.dtb"
+	fi
+	if [ "$modules_backed_up" -eq 1 ]; then
+		mv "$backup_root/modules" "$moddir"
+	fi
+	if [ "$manifest_replaced" -eq 1 ]; then
+		if [ "$manifest_backed_up" -eq 1 ]; then
+			cp -a "$backup_root/manifest" "$MANIFEST"
+		elif [ "$manifest_absent" -eq 1 ]; then
+			rm -f "$MANIFEST"
+		fi
+	fi
+	rm -f "$manifest_tmp"
+	rm -rf "$stage_root" "$txn_root"
+	exit "$rc"
 }
-trap cleanup EXIT
+trap rollback EXIT
+
+install -m 644 "$IMAGE" "$new_root/extlinux/Image"
+install -m 644 "$DTB" "$new_root/extlinux/sunxi.dtb"
+cmp -s "$IMAGE" "$new_root/extlinux/Image" || \
+	die "staged Image differs from source"
+cmp -s "$DTB" "$new_root/extlinux/sunxi.dtb" || \
+	die "staged DTB differs from source"
 
 echo "=== modules_install (staged) ==="
 "$MAKE" "${MAKE_COMMON[@]}" \
 	KERNELRELEASE="$RELEASE" \
-	INSTALL_MOD_PATH="$stage" \
+	INSTALL_MOD_PATH="$stage_root" \
 	modules_install
 
-staged_moddir="$stage/lib/modules/$RELEASE"
+staged_moddir="$stage_root/lib/modules/$RELEASE"
 [ -d "$staged_moddir" ] || die "modules_install produced no tree: $staged_moddir"
-
-moddir="$ROOTFS/lib/modules/$RELEASE"
-mkdir -p "$ROOTFS/lib/modules"
-rm -rf "$moddir"
-mv "$staged_moddir" "$moddir"
-rm -f "$moddir/build" "$moddir/source"
-module_count="$(find "$moddir" -type f \( -name '*.ko' -o -name '*.ko.xz' \) |
+rm -f "$staged_moddir/build" "$staged_moddir/source"
+module_count="$(find "$staged_moddir" -type f \( -name '*.ko' -o -name '*.ko.xz' \) |
 	LC_ALL=C sort | wc -l)"
 [ "$module_count" -gt 0 ] || die "installed module tree contains no .ko files"
+mv "$staged_moddir" "$new_root/lib/modules/$RELEASE"
+moddir="$ROOTFS/lib/modules/$RELEASE"
 [ "$image_before" = "$(sha256sum "$IMAGE" | awk '{print $1}')" ] || \
 	die "kernel Image changed during module installation"
 [ "$dtb_before" = "$(sha256sum "$DTB" | awk '{print $1}')" ] || \
 	die "kernel DTB changed during module installation"
+
+echo "=== replacing kernel artifacts ==="
+if [ -e "$ROOTFS/extlinux/Image" ]; then
+	mv "$ROOTFS/extlinux/Image" "$backup_root/extlinux/Image"
+	image_backed_up=1
+fi
+if [ -e "$ROOTFS/extlinux/sunxi.dtb" ]; then
+	mv "$ROOTFS/extlinux/sunxi.dtb" "$backup_root/extlinux/sunxi.dtb"
+	dtb_backed_up=1
+fi
+if [ -e "$moddir" ]; then
+	mv "$moddir" "$backup_root/modules"
+	modules_backed_up=1
+fi
+
+mv "$new_root/extlinux/Image" "$ROOTFS/extlinux/Image"
+image_installed=1
+mv "$new_root/extlinux/sunxi.dtb" "$ROOTFS/extlinux/sunxi.dtb"
+dtb_installed=1
+mv "$new_root/lib/modules/$RELEASE" "$moddir"
+modules_installed=1
 
 manifest_tmp="$MANIFEST.new"
 {
@@ -145,7 +210,19 @@ manifest_tmp="$MANIFEST.new"
 	find "$moddir" -type f \( -name '*.ko' -o -name '*.ko.xz' \) -print0 |
 		LC_ALL=C sort -z | xargs -0 -r sha256sum
 } >"$manifest_tmp"
+sha256sum -c --quiet "$manifest_tmp" || die "kernel artifact verification failed"
+
+if [ -e "$MANIFEST" ]; then
+	cp -a "$MANIFEST" "$backup_root/manifest" || \
+		die "cannot back up old kernel manifest: $MANIFEST"
+	manifest_backed_up=1
+else
+	manifest_absent=1
+fi
 mv -f "$manifest_tmp" "$MANIFEST"
-sha256sum -c --quiet "$MANIFEST" || die "kernel artifact verification failed"
+manifest_replaced=1
+sha256sum -c --quiet "$MANIFEST" || die "kernel manifest verification failed"
+trap - EXIT
+rm -rf "$stage_root" "$txn_root"
 
 echo "configure-kernel-ok: $RELEASE"

@@ -25,6 +25,21 @@ with open(os.environ["MAKE_LOG"], "a", encoding="utf-8") as log:
 args = sys.argv[1:]
 kernel = Path(args[args.index("-C") + 1])
 if "modules_install" in args:
+    if os.environ.get("FAIL_MODULES_INSTALL") == "1":
+        sys.exit(9)
+    observe = os.environ.get("ROOTFS_OBSERVE")
+    if observe:
+        rootfs = Path(observe)
+        image = rootfs / "extlinux/Image"
+        dtb = rootfs / "extlinux/sunxi.dtb"
+        old_module = (rootfs / "lib/modules/5.15.147-21-a733/"
+                      "kernel/drivers/old/old.ko")
+        if image.read_bytes() != b"old-image\n":
+            sys.exit(23)
+        if dtb.read_bytes() != b"old-dtb\n":
+            sys.exit(24)
+        if old_module.read_bytes() != b"old-module\n":
+            sys.exit(25)
     release = next(x.split("=", 1)[1] for x in args if x.startswith("KERNELRELEASE="))
     install = Path(next(x.split("=", 1)[1] for x in args if x.startswith("INSTALL_MOD_PATH=")))
     module = install / "lib/modules" / release / "kernel/drivers/test/test.ko"
@@ -43,6 +58,25 @@ if os.environ.get("SKIP_DTB") != "1":
     dtb.parent.mkdir(parents=True, exist_ok=True)
     dtb.write_bytes(b"kernel-dtb\n")
 (kernel / "modules.order").write_text("kernel/drivers/test/test.ko\n", encoding="ascii")
+'''
+
+
+FAKE_MV = r'''#!/usr/bin/env python3
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+fail_new = os.environ.get("MV_FAIL_NEW", "")
+fail_dst = os.environ.get("MV_FAIL_DST", "")
+log = os.environ.get("MV_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as stream:
+        stream.write(" ".join(args) + "\n")
+if (fail_new and fail_dst and len(args) >= 2 and
+        fail_new in args[-2] and args[-1] == fail_dst):
+    sys.exit(17)
+os.execv("/usr/bin/mv", ["/usr/bin/mv", *args])
 '''
 
 
@@ -83,6 +117,9 @@ class KernelInstallTests(unittest.TestCase):
         make = self.bin / "make"
         make.write_text(FAKE_MAKE, encoding="utf-8")
         make.chmod(0o755)
+        mv = self.bin / "mv"
+        mv.write_text(FAKE_MV, encoding="utf-8")
+        mv.chmod(0o755)
         self.env = {
             "PATH": str(self.bin) + os.pathsep + os.defpath,
             "MAKE_LOG": str(self.log),
@@ -106,6 +143,26 @@ class KernelInstallTests(unittest.TestCase):
         if not self.log.exists():
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
+
+    def write_old_state(self):
+        image = self.rootfs / "extlinux/Image"
+        dtb = self.rootfs / "extlinux/sunxi.dtb"
+        image.write_bytes(b"old-image\n")
+        dtb.write_bytes(b"old-dtb\n")
+        old_module = (self.rootfs / "lib/modules/5.15.147-21-a733/"
+                      "kernel/drivers/old/old.ko")
+        old_module.parent.mkdir(parents=True)
+        old_module.write_bytes(b"old-module\n")
+        self.manifest.write_text("# old manifest\n", encoding="ascii")
+        return image, dtb, old_module
+
+    def assert_old_state(self, image, dtb, old_module):
+        self.assertEqual(image.read_bytes(), b"old-image\n")
+        self.assertEqual(dtb.read_bytes(), b"old-dtb\n")
+        self.assertEqual(old_module.read_bytes(), b"old-module\n")
+        self.assertEqual(self.manifest.read_text(encoding="ascii"),
+                         "# old manifest\n")
+        self.assertEqual(list(self.rootfs.glob(".a7s-kernel-*")), [])
 
     def test_builds_image_dtbs_and_modules_before_modules_install(self):
         completed = self.run_install()
@@ -147,6 +204,42 @@ class KernelInstallTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertFalse(any("modules_install" in line for line in self.make_calls()))
         self.assertFalse((self.rootfs / "lib/modules/5.15.147-21-a733").exists())
+
+    def test_modules_install_failure_preserves_old_state(self):
+        image, dtb, old_module = self.write_old_state()
+        completed = self.run_install({"FAIL_MODULES_INSTALL": "1"})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assert_old_state(image, dtb, old_module)
+
+    def test_modules_install_sees_only_old_artifacts(self):
+        image, dtb, old_module = self.write_old_state()
+        completed = self.run_install({"ROOTFS_OBSERVE": str(self.rootfs)})
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertFalse(old_module.exists())
+        self.assertEqual(image.read_bytes(), b"kernel-image\n")
+        self.assertEqual(dtb.read_bytes(), b"kernel-dtb\n")
+
+    def test_module_tree_rename_failure_rolls_back_all_paths(self):
+        image, dtb, old_module = self.write_old_state()
+        mv_log = self.root / "mv.log"
+        completed = self.run_install({
+            "MV_FAIL_NEW": "/new/lib/modules/",
+            "MV_FAIL_DST": str(self.rootfs / "lib/modules/5.15.147-21-a733"),
+            "MV_LOG": str(mv_log),
+        })
+        self.assertNotEqual(completed.returncode, 0)
+        self.assert_old_state(image, dtb, old_module)
+        self.assertTrue(mv_log.exists())
+        self.assertIn("/new/lib/modules/", mv_log.read_text(encoding="utf-8"))
+
+    def test_image_rename_failure_rolls_back_all_paths(self):
+        image, dtb, old_module = self.write_old_state()
+        completed = self.run_install({
+            "MV_FAIL_NEW": "/new/extlinux/Image",
+            "MV_FAIL_DST": str(self.rootfs / "extlinux/Image"),
+        })
+        self.assertNotEqual(completed.returncode, 0)
+        self.assert_old_state(image, dtb, old_module)
 
     def test_removes_old_module_tree_only_after_staged_install(self):
         old = self.rootfs / "lib/modules/5.15.147-21-a733/old.ko"
