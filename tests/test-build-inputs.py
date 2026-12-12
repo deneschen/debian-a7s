@@ -16,6 +16,7 @@ INSTALL_KERNEL = DEBIAN / "tools/install-kernel.sh"
 BUILD_BOOT = DEBIAN / "tools/build-boot-chain.sh"
 BUILD_IMAGE = DEBIAN / "build-image.sh"
 VALIDATE_SEED = DEBIAN / "tools/validate-seed.sh"
+GPU_MANIFEST = DEBIAN / "tools/write-gpu-manifest.sh"
 
 
 FAKE_MAKE = r'''#!/usr/bin/env python3
@@ -89,6 +90,7 @@ import sys
 
 args = sys.argv[1:]
 fail_new = os.environ.get("MV_FAIL_NEW", "")
+fail_restore = os.environ.get("MV_FAIL_RESTORE", "")
 fail_dst = os.environ.get("MV_FAIL_DST", "")
 log = os.environ.get("MV_LOG")
 if log:
@@ -97,6 +99,9 @@ if log:
 if (fail_new and fail_dst and len(args) >= 2 and
         fail_new in args[-2] and args[-1] == fail_dst):
     sys.exit(17)
+if (fail_restore and fail_dst and len(args) >= 2 and
+        fail_restore in args[-2] and args[-1] == fail_dst):
+    sys.exit(18)
 os.execv("/usr/bin/mv", ["/usr/bin/mv", *args])
 '''
 
@@ -264,6 +269,35 @@ class KernelInstallTests(unittest.TestCase):
                              for line in self.make_calls()))
         self.assertFalse((self.rootfs / "extlinux/Image").exists())
 
+    def test_config_sync_runs_even_when_generated_files_exist(self):
+        completed = self.run_install()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        calls = self.make_calls()
+        syncs = [i for i, line in enumerate(calls)
+                 if line.rstrip().endswith("olddefconfig")]
+        builds = [i for i, line in enumerate(calls)
+                  if line.rstrip().endswith("Image dtbs modules")]
+        self.assertEqual(len(syncs), 1, calls)
+        self.assertEqual(len(builds), 1, calls)
+        self.assertLess(syncs[0], builds[0], calls)
+
+    def test_stale_generated_config_is_regenerated_before_build(self):
+        autoconf = self.kernel / "include/generated/autoconf.h"
+        auto_conf = self.kernel / "include/config/auto.conf"
+        autoconf.write_text("#define CONFIG_TAMPERED 1\n", encoding="ascii")
+        auto_conf.write_text("CONFIG_TAMPERED=y\n", encoding="ascii")
+        completed = self.run_install()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertEqual(autoconf.read_text(encoding="ascii"),
+                         "#define CONFIG_TEST 1\n")
+        self.assertEqual(auto_conf.read_text(encoding="ascii"), "CONFIG_TEST=y\n")
+        manifest = self.manifest.read_text(encoding="utf-8")
+        self.assertNotIn("CONFIG_TAMPERED", manifest)
+        self.assertIn("# kernel_config_sync=generated", manifest)
+        for path in (self.kernel / ".config", autoconf, auto_conf):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(f"# {self._hash_key(path)}={digest}", manifest)
+
     @staticmethod
     def _hash_key(path):
         if path.name == ".config":
@@ -304,6 +338,29 @@ class KernelInstallTests(unittest.TestCase):
         self.assert_old_state(image, dtb, old_module)
         self.assertTrue(mv_log.exists())
         self.assertIn("/new/lib/modules/", mv_log.read_text(encoding="utf-8"))
+
+    def test_module_restore_failure_keeps_backup_and_reports_path(self):
+        image, dtb, old_module = self.write_old_state()
+        completed = self.run_install({
+            "MV_FAIL_NEW": "/new/lib/modules/",
+            "MV_FAIL_RESTORE": "/backup/modules",
+            "MV_FAIL_DST": str(self.rootfs / "lib/modules/5.15.147-21-a733"),
+            "MV_LOG": str(self.root / "mv.log"),
+        })
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertEqual(image.read_bytes(), b"old-image\n")
+        self.assertEqual(dtb.read_bytes(), b"old-dtb\n")
+        self.assertFalse(old_module.exists())
+        transactions = list(self.rootfs.glob(".a7s-kernel-txn.*"))
+        self.assertEqual(len(transactions), 1, completed.stderr)
+        backup = transactions[0] / "backup/modules/kernel/drivers/old/old.ko"
+        self.assertTrue(backup.exists(), completed.stderr)
+        self.assertIn(str(transactions[0]), completed.stderr)
+        self.assertIn("rollback incomplete", completed.stderr)
+        self.assertIn("old module tree", completed.stderr)
+        self.assertFalse(list(self.rootfs.glob(".a7s-kernel-stage.*")))
+        self.assertEqual(self.manifest.read_text(encoding="ascii"),
+                         "# old manifest\n")
 
     def test_image_rename_failure_rolls_back_all_paths(self):
         image, dtb, old_module = self.write_old_state()
@@ -384,6 +441,90 @@ class KernelInstallTests(unittest.TestCase):
         self.assertIn("--skip-boot-build", source)
         self.assertIn('sha256sum -c --quiet "$INPUT_MANIFEST"', source)
         self.assertIn("debian-trixie-a7s-current.sha256", source)
+
+    def test_configure_rootfs_and_build_image_include_gpu_manifest(self):
+        configure = (DEBIAN / "configure-rootfs.sh").read_text(encoding="utf-8")
+        build = BUILD_IMAGE.read_text(encoding="utf-8")
+        self.assertIn("tools/write-gpu-manifest.sh", configure)
+        self.assertIn("gpu-module.sha256", configure)
+        self.assertIn("gpu-module.sha256", build)
+        self.assertIn('grep -v \'^#\' "$GPU_MANIFEST"', build)
+
+
+class GpuManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="a7s-gpu-manifest-")
+        self.root = Path(self.tmp.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.source = self.root / "pvrsrvkm.ko"
+        self.installed = self.root / "extra/pvrsrvkm.ko"
+        self.installed.parent.mkdir(parents=True)
+        self.manifest = self.root / "gpu-module.sha256"
+        self.payload = b"GPU module payload\n"
+        self.source.write_bytes(self.payload)
+        self.installed.write_bytes(self.payload)
+        modinfo = self.bin / "modinfo"
+        modinfo.write_text(
+            "#!/bin/sh\nprintf '%s\\n' \"${MODINFO_VALUE:-}\"\n",
+            encoding="ascii")
+        modinfo.chmod(0o755)
+        self.env = {
+            "PATH": str(self.bin) + os.pathsep + os.defpath,
+            "LC_ALL": "C",
+            "MODINFO_VALUE":
+                "5.15.147-21-a733 SMP preempt mod_unload aarch64",
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_helper(self, extra_env=None):
+        env = dict(self.env)
+        env.update(extra_env or {})
+        return subprocess.run(
+            ["bash", str(GPU_MANIFEST),
+             "--source", str(self.source),
+             "--installed", str(self.installed),
+             "--manifest", str(self.manifest),
+             "--release", "5.15.147-21-a733"],
+            env=env, capture_output=True, text=True, timeout=20)
+
+    def test_hashes_source_and_installed_module(self):
+        completed = self.run_helper()
+        self.assertEqual(completed.returncode, 0,
+                         completed.stdout + completed.stderr)
+        digest = hashlib.sha256(self.payload).hexdigest()
+        manifest = self.manifest.read_text(encoding="utf-8")
+        self.assertIn("# gpu_module_release=5.15.147-21-a733", manifest)
+        self.assertIn(f"# gpu_module_source={self.source}", manifest)
+        self.assertIn(f"# gpu_module_source_sha256={digest}", manifest)
+        self.assertIn(f"# gpu_module_installed={self.installed}", manifest)
+        self.assertIn(f"# gpu_module_installed_sha256={digest}", manifest)
+        self.assertIn(
+            "# gpu_module_vermagic="
+            "5.15.147-21-a733 SMP preempt mod_unload aarch64", manifest)
+        hash_lines = [line for line in manifest.splitlines()
+                      if line and not line.startswith("#")]
+        self.assertEqual(len(hash_lines), 2, hash_lines)
+        check = subprocess.run(
+            ["sha256sum", "-c", str(self.manifest)],
+            cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+
+    def test_installed_module_must_match_built_source(self):
+        self.installed.write_bytes(b"different\n")
+        completed = self.run_helper()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("installed GPU module differs from built source",
+                      completed.stderr)
+        self.assertFalse(self.manifest.exists())
+
+    def test_wrong_vermagic_is_rejected(self):
+        completed = self.run_helper({"MODINFO_VALUE": "different"})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("GPU module vermagic mismatch", completed.stderr)
+        self.assertFalse(self.manifest.exists())
 
 
 class BootChainTests(unittest.TestCase):

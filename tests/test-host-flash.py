@@ -92,6 +92,7 @@ class HostFlashTests(unittest.TestCase):
             'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
             'preflight_extlinux() { printf "preflight\\n" >>"$LOG"; }\n'
             'probe_direct_io() { printf "probe\\n" >>"$LOG"; }\n'
+            'verify_extlinux_snapshot() { printf "verify\\n" >>"$LOG"; }\n'
             'write_verified_range() { printf "write:%s:%s\\n" "$3" "$2" >>"$LOG"; }\n'
             'sync_target() { printf "sync\\n" >>"$LOG"; }\n'
             'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
@@ -107,6 +108,7 @@ class HostFlashTests(unittest.TestCase):
             "unmount",
             "preflight",
             "probe",
+            "verify",
             "write:boot0:256",
             "write:fip primary:32800",
             "write:fip backup:24576",
@@ -128,6 +130,163 @@ class HostFlashTests(unittest.TestCase):
             'write_components\n')
         self.assertNotEqual(completed.returncode, 0)
         self.assertEqual(self.calls(), ["unmount"])
+
+    def test_deleted_config_after_preflight_has_zero_component_writes(self):
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        (partition / "extlinux/extlinux.conf").write_text(
+            "old\n", encoding="ascii")
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        temp = self.root / "temp"
+        temp.mkdir()
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'probe_direct_io() { rm -f -- "$CONFIG"; }\n'
+            'write_verified_range() { printf "write:%s\\n" "$3" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'CONFIG={str(config)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("extlinux config disappeared after preflight",
+                      completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
+
+    def test_changed_config_after_preflight_has_zero_component_writes(self):
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        (partition / "extlinux/extlinux.conf").write_text(
+            "old\n", encoding="ascii")
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        temp = self.root / "temp"
+        temp.mkdir()
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'probe_direct_io() { printf "drifted\\n" >"$CONFIG"; }\n'
+            'write_verified_range() { printf "write:%s\\n" "$3" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'CONFIG={str(config)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("extlinux config changed after preflight",
+                      completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
+
+    def test_publish_uses_preflight_snapshot_after_source_changes(self):
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        (partition / "extlinux/extlinux.conf").write_text(
+            "old\n", encoding="ascii")
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        temp = self.root / "temp"
+        temp.mkdir()
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'probe_direct_io() { :; }\n'
+            'write_verified_range() {\n'
+            '  printf "write:%s\\n" "$3" >>"$LOG"\n'
+            '  if [ ! -e "$ROOT/wrote" ]; then\n'
+            '    : >"$ROOT/wrote"\n'
+            '    printf "drifted\\n" >"$CONFIG"\n'
+            '  fi\n'
+            '}\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'CONFIG={str(config)!r}\n'
+            f'ROOT={str(self.root)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "new\n")
+        self.assertEqual(config.read_text(encoding="ascii"), "drifted\n")
+        self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
+
+    def test_real_preflight_write_and_publish_with_regular_files(self):
+        self.require_direct_io()
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        (partition / "extlinux/extlinux.conf").write_text(
+            "old\n", encoding="ascii")
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        boot0 = self.root / "boot0.bin"
+        fip = self.root / "fip.bin"
+        boot0_data = bytearray(512)
+        boot0_data[4:12] = b"eGON.BT0"
+        boot0.write_bytes(boot0_data)
+        fip_data = bytearray(512)
+        fip_data[0:4] = b"\x01\x00\x64\xaa"
+        fip.write_bytes(fip_data)
+        target = self.root / "target.bin"
+        target.write_bytes(b"\xa5" * (20 * 1024 * 1024))
+        temp = self.root / "temp"
+        temp.mkdir()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        contents = target.read_bytes()
+        self.assertEqual(contents[256 * 512:256 * 512 + 512], boot0_data)
+        self.assertEqual(contents[24576 * 512:24576 * 512 + 512], fip_data)
+        self.assertEqual(contents[32800 * 512:32800 * 512 + 512], fip_data)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "new\n")
+        self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
 
     def test_missing_extlinux_config_stops_before_component_writes(self):
         completed = self.run_shell(
