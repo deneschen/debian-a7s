@@ -44,6 +44,16 @@ class HostFlashTests(unittest.TestCase):
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
 
+    def require_direct_io(self):
+        probe = self.root / "direct-probe.bin"
+        probe.write_bytes(b"\0" * 4096)
+        completed = subprocess.run(
+            ["dd", f"if={probe}", "of=/dev/null", "bs=512", "count=1",
+             "iflag=direct", "status=none"],
+            capture_output=True, text=True, timeout=20)
+        if completed.returncode != 0:
+            self.skipTest("target filesystem does not support 512-byte O_DIRECT")
+
     def test_layout_matches_share_flash_contract(self):
         completed = self.run_shell(
             'printf "%s\\n" "$BLOCK_SIZE" "$BOOT0_SECTOR" '
@@ -80,6 +90,8 @@ class HostFlashTests(unittest.TestCase):
             'validate_boot0_file() { :; }\n'
             'validate_fip_file() { :; }\n'
             'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'preflight_extlinux() { printf "preflight\\n" >>"$LOG"; }\n'
+            'probe_direct_io() { printf "probe\\n" >>"$LOG"; }\n'
             'write_verified_range() { printf "write:%s:%s\\n" "$3" "$2" >>"$LOG"; }\n'
             'sync_target() { printf "sync\\n" >>"$LOG"; }\n'
             'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
@@ -93,6 +105,8 @@ class HostFlashTests(unittest.TestCase):
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertEqual(self.calls(), [
             "unmount",
+            "preflight",
+            "probe",
             "write:boot0:256",
             "write:fip primary:32800",
             "write:fip backup:24576",
@@ -105,6 +119,7 @@ class HostFlashTests(unittest.TestCase):
             'validate_boot0_file() { :; }\n'
             'validate_fip_file() { :; }\n'
             'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; return 1; }\n'
+            'preflight_extlinux() { printf "preflight\\n" >>"$LOG"; }\n'
             'write_verified_range() { printf "write\\n" >>"$LOG"; }\n'
             'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
             'DEVICE=/dev/fake\n'
@@ -114,7 +129,113 @@ class HostFlashTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertEqual(self.calls(), ["unmount"])
 
+    def test_missing_extlinux_config_stops_before_component_writes(self):
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'write_verified_range() { printf "write\\n" >>"$LOG"; }\n'
+            'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            'DEFAULT_EXTLINUX=/nonexistent/extlinux.conf\n'
+            'write_components\n')
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("extlinux config not found", completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+
+    def test_extlinux_mount_preflight_failure_stops_before_writes(self):
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { return 9; }\n'
+            'write_verified_range() { printf "write\\n" >>"$LOG"; }\n'
+            'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            'write_components\n')
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot mount extlinux partition", completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+
+    def test_extlinux_preflight_probe_failure_stops_before_writes(self):
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; chmod a-w "$MOUNT_POINT/extlinux"; }\n'
+            'umount() { chmod u+w "$MOUNT_POINT/extlinux"; cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'write_verified_range() { printf "write\\n" >>"$LOG"; }\n'
+            'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            'write_components\n')
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("extlinux directory is not writable", completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+
+    def test_direct_io_probe_failure_stops_before_writes(self):
+        target = self.root / "target.img"
+        target.write_bytes(b"\0" * 4096)
+        completed = self.run_shell(
+            'validate_boot0_file() { :; }\n'
+            'validate_fip_file() { :; }\n'
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'preflight_extlinux() { printf "preflight\\n" >>"$LOG"; }\n'
+            'dd() {\n'
+            '  case " $* " in *" iflag=direct"*) '
+            'printf "dd: IO error: Invalid input\\n" >&2; return 1;; esac\n'
+            '  command dd "$@";\n'
+            '}\n'
+            'write_verified_range() { printf "write\\n" >>"$LOG"; }\n'
+            'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
+            'DEVICE=/dev/fake\n'
+            'TARGET=' + repr(str(target)) + '\n'
+            'BOOT0_IMAGE=/tmp/boot0\n'
+            'FIP_IMAGE=/tmp/fip\n'
+            'write_components\n')
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("direct I/O unsupported", completed.stderr)
+        self.assertEqual(self.calls(), ["unmount"])
+
+    def test_direct_readback_unsupported_is_not_a_hash_mismatch(self):
+        source = self.root / "component.bin"
+        target = self.root / "target.bin"
+        source.write_bytes(b"A" * 512)
+        target.write_bytes(b"\0" * 512)
+        completed = self.run_shell(
+            'dd() {\n'
+            '  case " $* " in *" iflag=direct"*) '
+            'printf "dd: IO error: Invalid input\\n" >&2; return 1;; esac\n'
+            '  command dd "$@";\n'
+            '}\n'
+            f'TARGET={str(target)!r}\n'
+            f'write_verified_range {str(source)!r} 0 test\n')
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("direct I/O readback unsupported", completed.stderr)
+        self.assertNotIn("SHA-256 mismatch", completed.stderr)
+
     def test_component_readback_mismatch_is_fatal(self):
+        self.require_direct_io()
         source = self.root / "component.bin"
         target = self.root / "target.bin"
         source.write_bytes(b"A" * 512)
@@ -132,6 +253,7 @@ class HostFlashTests(unittest.TestCase):
         self.assertIn("readback SHA-256 mismatch", completed.stderr)
 
     def test_short_readback_is_fatal(self):
+        self.require_direct_io()
         source = self.root / "component.bin"
         target = self.root / "target.bin"
         source.write_bytes(b"A" * 1024)
@@ -188,15 +310,17 @@ class HostFlashTests(unittest.TestCase):
         self.assertEqual(old.read_text(), "old\n")
 
     def test_full_image_copy_and_direct_readback(self):
+        self.require_direct_io()
         image = self.root / "disk.img"
         target = self.root / "target.img"
-        data = bytearray(2 * 1024 * 1024 + 512)
+        data = bytearray(4 * 1024 * 1024 + 512)
         data[0:4] = b"TEST"
         data[510:512] = b"\x55\xaa"
         data[-4:] = b"TAIL"
         image.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
-        target.write_bytes(b"\0" * len(data))
+        sentinel = b"SENTINEL" * 512
+        target.write_bytes(b"\0" * len(data) + sentinel)
         completed = self.run_shell(
             'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
             'DEVICE=/dev/fake\n'
@@ -204,13 +328,61 @@ class HostFlashTests(unittest.TestCase):
             f'DISK_IMAGE_SHA256={digest!r}\n'
             f'write_full_image {str(image)!r}\n')
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(target.read_bytes(), bytes(data))
+        self.assertEqual(target.read_bytes()[:len(data)], bytes(data))
+        self.assertEqual(target.read_bytes()[len(data):], sentinel)
         self.assertEqual(self.calls(), ["unmount"])
 
+    def test_full_image_tail_uses_input_skip_and_preserves_sentinel(self):
+        self.require_direct_io()
+        for tail_blocks in (1, 2048, 3):
+            with self.subTest(tail_blocks=tail_blocks):
+                image = self.root / f"disk-{tail_blocks}.img"
+                target = self.root / f"target-{tail_blocks}.img"
+                size = 4 * 1024 * 1024 + tail_blocks * 512
+                data = bytearray((index * 37 + 11) & 0xff for index in range(size))
+                data[510:512] = b"\x55\xaa"
+                image.write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                sentinel = bytes((index * 19 + 3) & 0xff for index in range(8192))
+                target.write_bytes(b"\xa5" * size + sentinel)
+                completed = self.run_shell(
+                    'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+                    'DEVICE=/dev/fake\n'
+                    f'TARGET={str(target)!r}\n'
+                    f'DISK_IMAGE_SHA256={digest!r}\n'
+                    f'write_full_image {str(image)!r}\n')
+                self.assertEqual(completed.returncode, 0, completed.stderr)
+                result = target.read_bytes()
+                self.assertEqual(len(result), size + len(sentinel))
+                self.assertEqual(result[:size], bytes(data))
+                self.assertEqual(result[size:], sentinel)
+
+    def test_full_image_five_mib_tail_is_copied_from_the_tail(self):
+        self.require_direct_io()
+        image = self.root / "disk-5m.img"
+        target = self.root / "target-5m.img"
+        size = 5 * 1024 * 1024
+        data = bytearray((index * 13 + 7) & 0xff for index in range(size))
+        data[510:512] = b"\x55\xaa"
+        image.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        target.write_bytes(b"\0" * size)
+        completed = self.run_shell(
+            'unmount_device_tree() { :; }\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'DISK_IMAGE_SHA256={digest!r}\n'
+            f'write_full_image {str(image)!r}\n')
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(target.read_bytes(), bytes(data))
+        self.assertEqual(target.read_bytes()[4 * 1024 * 1024:],
+                         bytes(data[4 * 1024 * 1024:]))
+
     def test_full_image_readback_mismatch_is_fatal(self):
+        self.require_direct_io()
         image = self.root / "disk.img"
         target = self.root / "target.img"
-        data = bytearray(2 * 1024 * 1024 + 512)
+        data = bytearray(4 * 1024 * 1024 + 512)
         data[510:512] = b"\x55\xaa"
         image.write_bytes(data)
         target.write_bytes(b"\0" * len(data))

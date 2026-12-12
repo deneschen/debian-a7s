@@ -98,6 +98,65 @@ sync_target() {
 	sync "${TARGET:-${DEVICE:-}}" 2>/dev/null || sync
 }
 
+direct_io_error_is_unsupported() {
+	local reason
+	reason="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+	case "$reason" in
+		*"invalid input"*|*"invalid argument"*|*einval*|\
+		*"not supported"*|*unsupported*)
+			return 0
+			;;
+	esac
+	return 1
+}
+
+target_size_bytes() {
+	local target="$1"
+	if [ -b "$target" ]; then
+		blockdev --getsize64 "$target"
+	else
+		file_size "$target"
+	fi
+}
+
+probe_direct_io() {
+	local target="$1"
+	local label="$2"
+	local size block err reason
+
+	[ -n "$target" ] || die "$label target is not set"
+	[ -e "$target" ] || die "$label target not found: $target"
+	size="$(target_size_bytes "$target")" || \
+		die "cannot read $label target size: $target"
+	[ "$size" -ge "$BLOCK_SIZE" ] || \
+		die "$label target is too small for direct I/O: $size bytes"
+
+	err="$(mktemp "${TMPDIR:-/tmp}/a7s-direct-probe-err.XXXXXX")"
+	for block in "$BLOCK_SIZE" "$FULL_IMAGE_BLOCK_SIZE"; do
+		[ "$size" -ge "$block" ] || continue
+		if ! dd if="$target" of=/dev/null bs="$block" count=1 \
+			iflag=direct status=none 2>"$err"; then
+			reason="$(tr '\n' ' ' <"$err")"
+			rm -f "$err"
+			if direct_io_error_is_unsupported "$reason"; then
+				die "direct I/O unsupported on $label ($target, block size $block): ${reason:-EINVAL}"
+			fi
+			die "direct I/O probe failed on $label ($target, block size $block): ${reason:-unknown error}"
+		fi
+	done
+	rm -f "$err"
+	info "direct I/O probe ok: $label ($size bytes)"
+}
+
+direct_readback_failure() {
+	local label="$1"
+	local reason="$2"
+	if direct_io_error_is_unsupported "$reason"; then
+		die "$label direct I/O readback unsupported: ${reason:-EINVAL}"
+	fi
+	die "$label direct readback failed: ${reason:-short read}"
+}
+
 write_verified_range() {
 	local image="$1"
 	local sector="$2"
@@ -131,7 +190,7 @@ write_verified_range() {
 		local reason
 		reason="$(tr '\n' ' ' <"$err")"
 		rm -f "$tmp" "$err"
-		die "$label direct readback failed: ${reason:-short read}"
+		direct_readback_failure "$label" "$reason"
 	fi
 	if [ "$(file_size "$tmp")" -ne "$image_size" ]; then
 		rm -f "$tmp" "$err"
@@ -148,6 +207,51 @@ write_verified_range() {
 	fi
 	rm -f "$tmp" "$err"
 	info "$label verified at sector $sector: sha256=$source_before"
+}
+
+preflight_extlinux() {
+	local source="$1"
+	local relative_dir="$2"
+	local config="$3"
+	local mount_root destination probe
+
+	[ -n "$source" ] || die "extlinux partition is not set"
+	[ -n "$relative_dir" ] || die "extlinux relative directory is not set"
+	[ -s "$config" ] || die "extlinux config not found: $config"
+
+	mount_root="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-preflight.XXXXXX")"
+	if ! mount -o rw "$source" "$mount_root"; then
+		rm -rf "$mount_root"
+		die "cannot mount extlinux partition for preflight: $source"
+	fi
+	destination="$mount_root/$relative_dir"
+	if [ ! -d "$destination" ]; then
+		if ! umount -- "$mount_root"; then
+			die "extlinux directory is missing and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "extlinux directory is missing: $relative_dir on $source"
+	fi
+	probe="$destination/.a7s-flash-preflight.$$"
+	if ! ( : >"$probe" ) 2>/dev/null; then
+		if ! umount -- "$mount_root"; then
+			die "extlinux directory is not writable and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "extlinux directory is not writable: $relative_dir on $source"
+	fi
+	if ! rm -f "$probe"; then
+		if ! umount -- "$mount_root"; then
+			die "cannot remove extlinux preflight probe and unmount failed: $mount_root"
+		fi
+		rm -rf "$mount_root"
+		die "cannot remove extlinux preflight probe: $probe"
+	fi
+	if ! umount -- "$mount_root"; then
+		die "cannot unmount extlinux partition after preflight; mount kept: $mount_root"
+	fi
+	rm -rf "$mount_root"
+	info "extlinux preflight ok: $source/$relative_dir/extlinux.conf"
 }
 
 publish_extlinux() {
@@ -211,6 +315,10 @@ write_components() {
 	validate_boot0_file "$BOOT0_IMAGE"
 	validate_fip_file "$FIP_IMAGE"
 	unmount_device_tree "$DEVICE"
+	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
+		preflight_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$DEFAULT_EXTLINUX"
+	fi
+	probe_direct_io "$target" target
 	write_verified_range "$BOOT0_IMAGE" "$BOOT0_SECTOR" boot0
 	write_verified_range "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip primary"
 	write_verified_range "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip backup"
@@ -226,7 +334,7 @@ verify_full_image() {
 	local image="$1"
 	local image_size full_blocks tail_bytes tail_blocks skip_sectors
 	local target="${TARGET:-${DEVICE:-}}"
-	local target_hash
+	local target_hash err reason
 
 	[ -n "$target" ] || die "disk image target is not set"
 	[ -f "$image" ] || die "disk image not found: $image"
@@ -238,18 +346,26 @@ verify_full_image() {
 	tail_blocks=$((tail_bytes / BLOCK_SIZE))
 	skip_sectors=$((full_blocks * (FULL_IMAGE_BLOCK_SIZE / BLOCK_SIZE)))
 
+	err="$(mktemp "${TMPDIR:-/tmp}/a7s-flash-full-readback-err.XXXXXX")"
 	if ! target_hash="$({
+		set -o pipefail
 		if [ "$full_blocks" -gt 0 ]; then
 			dd if="$target" bs="$FULL_IMAGE_BLOCK_SIZE" count="$full_blocks" \
-				iflag=direct,fullblock status=none
+				iflag=direct,fullblock status=none 2>"$err" || exit 1
 		fi
 		if [ "$tail_blocks" -gt 0 ]; then
 			dd if="$target" bs="$BLOCK_SIZE" skip="$skip_sectors" \
-				count="$tail_blocks" iflag=direct,fullblock status=none
+				count="$tail_blocks" iflag=direct,fullblock status=none 2>>"$err" || exit 1
 		fi
 	} | sha256sum | awk '{print $1}')"; then
-		die "disk image readback failed at $(file_size "$image") bytes"
+		reason="$(tr '\n' ' ' <"$err")"
+		rm -f "$err"
+		if direct_io_error_is_unsupported "$reason"; then
+			die "disk image direct I/O readback unsupported: ${reason:-EINVAL}"
+		fi
+		die "disk image readback failed at $(file_size "$image") bytes: ${reason:-unknown error}"
 	fi
+	rm -f "$err"
 	[ "$target_hash" = "$DISK_IMAGE_SHA256" ] || \
 		die "disk image readback SHA-256 mismatch"
 	info "disk image verified: sha256=$target_hash"
@@ -261,18 +377,22 @@ write_full_image() {
 	local target="${TARGET:-${DEVICE:-}}"
 
 	unmount_device_tree "$DEVICE"
+	probe_direct_io "$target" target
 	image_size="$(file_size "$image")"
+	[ $((image_size % BLOCK_SIZE)) -eq 0 ] || \
+		die "disk image is not 512-byte aligned: $image_size"
 	full_blocks=$((image_size / FULL_IMAGE_BLOCK_SIZE))
 	tail_bytes=$((image_size % FULL_IMAGE_BLOCK_SIZE))
 	tail_blocks=$((tail_bytes / BLOCK_SIZE))
 	skip_sectors=$((full_blocks * (FULL_IMAGE_BLOCK_SIZE / BLOCK_SIZE)))
 	if [ "$full_blocks" -gt 0 ]; then
 		dd if="$image" of="$target" bs="$FULL_IMAGE_BLOCK_SIZE" \
-			count="$full_blocks" conv=fsync status=none || \
+			count="$full_blocks" conv=notrunc,fsync status=none || \
 			die "disk image write failed"
 	fi
 	if [ "$tail_blocks" -gt 0 ]; then
-		dd if="$image" of="$target" bs="$BLOCK_SIZE" seek="$skip_sectors" \
+		dd if="$image" of="$target" bs="$BLOCK_SIZE" \
+			skip="$skip_sectors" seek="$skip_sectors" \
 			count="$tail_blocks" conv=notrunc,fsync status=none || \
 			die "disk image tail write failed"
 	fi
