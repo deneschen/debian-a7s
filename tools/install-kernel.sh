@@ -13,6 +13,8 @@ ROOTFS=""
 MANIFEST=""
 RELEASE="$DEFAULT_RELEASE"
 LOCALVERSION="$DEFAULT_LOCALVERSION"
+KCONFIG_AUTOCONF_REL=include/generated/autoconf.h
+KCONFIG_AUTO_CONF_REL=include/config/auto.conf
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 1)}"
 MAKE="${MAKE:-make}"
 
@@ -56,6 +58,8 @@ KERNEL_DIR="$(cd "$KERNEL_DIR" && pwd)"
 ROOTFS="$(cd "$ROOTFS" && pwd)"
 mkdir -p "$(dirname "$MANIFEST")"
 MANIFEST="$(cd "$(dirname "$MANIFEST")" && pwd)/$(basename "$MANIFEST")"
+KCONFIG_AUTOCONF="$KERNEL_DIR/$KCONFIG_AUTOCONF_REL"
+KCONFIG_AUTO_CONF="$KERNEL_DIR/$KCONFIG_AUTO_CONF_REL"
 
 [ -s "$SUNXI_AUTOGEN_TEMPLATE" ] || \
 	die "sunxi autogen template not found: $SUNXI_AUTOGEN_TEMPLATE"
@@ -87,6 +91,20 @@ MAKE_COMMON=(
 	KCFLAGS="-I$AUTOGEN_DIR${KCFLAGS:+ $KCFLAGS}"
 )
 
+config_sync=not-needed
+if [ ! -s "$KCONFIG_AUTOCONF" ] || [ ! -s "$KCONFIG_AUTO_CONF" ]; then
+	echo "=== kernel config sync (generated headers missing) ==="
+	"$MAKE" "${MAKE_COMMON[@]}" olddefconfig
+	config_sync=generated
+fi
+[ -s "$KCONFIG_AUTOCONF" ] || \
+	die "kernel config sync produced no $KCONFIG_AUTOCONF_REL"
+[ -s "$KCONFIG_AUTO_CONF" ] || \
+	die "kernel config sync produced no $KCONFIG_AUTO_CONF_REL"
+config_hash="$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')"
+autoconf_hash="$(sha256sum "$KCONFIG_AUTOCONF" | awk '{print $1}')"
+auto_conf_hash="$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')"
+
 echo "=== kernel build: Image dtbs modules ==="
 "$MAKE" "${MAKE_COMMON[@]}" -j"$JOBS" Image dtbs modules
 
@@ -96,6 +114,12 @@ for artifact in "$IMAGE" "$DTB"; do
 	[ -s "$artifact" ] || die "missing kernel artifact after build: $artifact"
 done
 [ -s "$KERNEL_DIR/modules.order" ] || die "missing modules.order after modules build"
+[ "$config_hash" = "$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')" ] || \
+	die "kernel .config changed during build"
+[ "$autoconf_hash" = "$(sha256sum "$KCONFIG_AUTOCONF" | awk '{print $1}')" ] || \
+	die "kernel generated autoconf changed during build"
+[ "$auto_conf_hash" = "$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')" ] || \
+	die "kernel generated auto.conf changed during build"
 
 if [ -s "$KERNEL_DIR/include/config/kernel.release" ]; then
 	built_release="$(cat "$KERNEL_DIR/include/config/kernel.release")"
@@ -219,6 +243,10 @@ manifest_tmp="$MANIFEST.new"
 	printf '# kernel_autogen_template_sha256=%s\n' "$autogen_template_hash"
 	printf '# kernel_autogen_sha256=%s\n' "$autogen_hash"
 	printf '# kernel_autogen_existing=%s\n' "$autogen_existing"
+	printf '# kernel_config_sha256=%s\n' "$config_hash"
+	printf '# kernel_autoconf_sha256=%s\n' "$autoconf_hash"
+	printf '# kernel_auto_conf_sha256=%s\n' "$auto_conf_hash"
+	printf '# kernel_config_sync=%s\n' "$config_sync"
 	if git -C "$KERNEL_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
 		printf '# kernel_commit=%s\n' \
 			"$(git -C "$KERNEL_DIR" rev-parse HEAD)"

@@ -28,6 +28,15 @@ with open(os.environ["MAKE_LOG"], "a", encoding="utf-8") as log:
 
 args = sys.argv[1:]
 kernel = Path(args[args.index("-C") + 1])
+if "olddefconfig" in args:
+    if os.environ.get("SKIP_CONFIG_SYNC") != "1":
+        autoconf = kernel / "include/generated/autoconf.h"
+        auto_conf = kernel / "include/config/auto.conf"
+        autoconf.parent.mkdir(parents=True, exist_ok=True)
+        auto_conf.parent.mkdir(parents=True, exist_ok=True)
+        autoconf.write_bytes(b"#define CONFIG_TEST 1\n")
+        auto_conf.write_bytes(b"CONFIG_TEST=y\n")
+    sys.exit(0)
 if os.environ.get("REQUIRE_AUTOGEN") == "1":
     kcflags = next(x.split("=", 1)[1] for x in args if x.startswith("KCFLAGS="))
     include = next(part[2:] for part in kcflags.split() if part.startswith("-I"))
@@ -128,6 +137,12 @@ class KernelInstallTests(unittest.TestCase):
         self.log = self.root / "make.log"
         self.kernel.mkdir()
         (self.kernel / ".config").write_text("CONFIG_TEST=y\n", encoding="ascii")
+        (self.kernel / "include/generated").mkdir(parents=True)
+        (self.kernel / "include/config").mkdir(parents=True)
+        (self.kernel / "include/generated/autoconf.h").write_text(
+            "#define CONFIG_TEST 1\n", encoding="ascii")
+        (self.kernel / "include/config/auto.conf").write_text(
+            "CONFIG_TEST=y\n", encoding="ascii")
         (self.rootfs / "extlinux").mkdir(parents=True)
         (self.rootfs / "lib/modules").mkdir(parents=True)
         self.bin.mkdir()
@@ -215,6 +230,47 @@ class KernelInstallTests(unittest.TestCase):
         self.assertIn("missing kernel artifact", completed.stderr)
         self.assertFalse(any("modules_install" in line for line in self.make_calls()))
         self.assertFalse((self.rootfs / "extlinux/Image").exists())
+
+    def test_generates_missing_autoconf_before_build(self):
+        autoconf = self.kernel / "include/generated/autoconf.h"
+        auto_conf = self.kernel / "include/config/auto.conf"
+        autoconf.unlink()
+        auto_conf.unlink()
+        completed = self.run_install()
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        calls = self.make_calls()
+        syncs = [i for i, line in enumerate(calls)
+                 if line.rstrip().endswith("olddefconfig")]
+        builds = [i for i, line in enumerate(calls)
+                  if line.rstrip().endswith("Image dtbs modules")]
+        self.assertEqual(len(syncs), 1, calls)
+        self.assertEqual(len(builds), 1, calls)
+        self.assertLess(syncs[0], builds[0], calls)
+        self.assertTrue(autoconf.is_file())
+        self.assertTrue(auto_conf.is_file())
+        manifest = self.manifest.read_text(encoding="utf-8")
+        self.assertIn("# kernel_config_sync=generated", manifest)
+        for path in (self.kernel / ".config", autoconf, auto_conf):
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.assertIn(f"# {self._hash_key(path)}={digest}", manifest)
+
+    def test_missing_autoconf_after_sync_fails_before_build(self):
+        (self.kernel / "include/generated/autoconf.h").unlink()
+        (self.kernel / "include/config/auto.conf").unlink()
+        completed = self.run_install({"SKIP_CONFIG_SYNC": "1"})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("kernel config sync produced no", completed.stderr)
+        self.assertFalse(any(line.rstrip().endswith("Image dtbs modules")
+                             for line in self.make_calls()))
+        self.assertFalse((self.rootfs / "extlinux/Image").exists())
+
+    @staticmethod
+    def _hash_key(path):
+        if path.name == ".config":
+            return "kernel_config_sha256"
+        if path.name == "autoconf.h":
+            return "kernel_autoconf_sha256"
+        return "kernel_auto_conf_sha256"
 
     def test_build_failure_leaves_no_partial_module_tree(self):
         completed = self.run_install({"FAIL_BUILD": "1"})
