@@ -7,7 +7,7 @@
 - 起点：`3af3f1c`
 - 原提交：`1b96b2b` 构建输入；`f025d80` 宿主烧写候选；`e503812` 初版交接。
 - 整改提交：`2b1162a` F1/F2/F8；`6cbf588` F3/F4；`b66e8e4` F5/F6 与 BSP 生成头；`7668063` 内核生成配置预检。
-- 二轮整改提交：`3e96260` 失败测试；`87c4201` 回滚与配置同步；`0e98adb` 配置快照；`f31265c` GPU 清单；`cacb2e7` 清单测试；`13f8183` 强制重建生成配置。
+- 二轮整改提交：`3e96260` 失败测试；`87c4201` 回滚与配置同步；`0e98adb` 配置快照；`f31265c` GPU 清单；`cacb2e7` 清单测试；`13f8183` 强制重建生成配置；`ab00960` 保留未变生成头时间戳。
 - 原 `debian-a7s` 工作区未提交 diff SHA-256：`1873267e93d0f869a67662d79f144757c781ff05a3a018ae814170198d8dc177`，与开工前一致。
 - `Share/flash.sh` 未修改，SHA-256 仍为 `be3dfc01f7445a79d3bb5c125a14f85c984bc8519750f66619fb14e266cfe04e`。
 
@@ -31,8 +31,9 @@
 - `tools/install-kernel.sh` 用受控模板 `tools/kernel/sunxi-autogen.h` 生成临时 include 头，通过 `KCFLAGS=-I<临时目录>` 编译。内核树已有不同头文件时直接失败，不静默复用未知旧文件。
 - 内核 manifest 记录 autogen 模板路径、模板哈希、生成头哈希和已有头状态。
 - 每次构建前先删除 `autoconf.h`、`auto.conf` 和 `auto.conf.cmd`，再运行 `olddefconfig`。真实内核实验证明：只运行 `olddefconfig` 不会重算时间戳上“已最新”的陈旧头文件。
+- 重算后比较旧副本：若 `.config` 和生成内容均未变，恢复生成头原 mtime，避免无意义的全量重编。内容变化时保留新 mtime，强制相关对象重建。
 - 生成后仍缺失、或构建期间 `.config`/autoconf/auto.conf 变化，均直接失败。
-- 内核 manifest 记录配置同步前后的 `.config`、`autoconf.h`、`auto.conf` 哈希，以及 `kernel_config_sync_changed=yes|no`。
+- 内核 manifest 记录配置同步前后的 `.config`、`autoconf.h`、`auto.conf` 哈希，以及 `kernel_config_sync_changed=yes|no`、`kernel_config_mtime_preserved=yes|no`。
 - 回滚逐项检查 Image、DTB、模块树和 manifest 的恢复结果。任一恢复失败时保留整个事务目录，输出旧模块树备份路径和恢复命令，并返回非零。
 
 ## 宿主烧写候选
