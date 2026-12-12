@@ -60,6 +60,7 @@ mkdir -p "$(dirname "$MANIFEST")"
 MANIFEST="$(cd "$(dirname "$MANIFEST")" && pwd)/$(basename "$MANIFEST")"
 KCONFIG_AUTOCONF="$KERNEL_DIR/$KCONFIG_AUTOCONF_REL"
 KCONFIG_AUTO_CONF="$KERNEL_DIR/$KCONFIG_AUTO_CONF_REL"
+moddir="$ROOTFS/lib/modules/$RELEASE"
 
 [ -s "$SUNXI_AUTOGEN_TEMPLATE" ] || \
 	die "sunxi autogen template not found: $SUNXI_AUTOGEN_TEMPLATE"
@@ -91,12 +92,18 @@ MAKE_COMMON=(
 	KCFLAGS="-I$AUTOGEN_DIR${KCFLAGS:+ $KCFLAGS}"
 )
 
-config_sync=not-needed
-if [ ! -s "$KCONFIG_AUTOCONF" ] || [ ! -s "$KCONFIG_AUTO_CONF" ]; then
-	echo "=== kernel config sync (generated headers missing) ==="
-	"$MAKE" "${MAKE_COMMON[@]}" olddefconfig
-	config_sync=generated
+config_before_hash="$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')"
+autoconf_before_hash=missing
+auto_conf_before_hash=missing
+if [ -s "$KCONFIG_AUTOCONF" ]; then
+	autoconf_before_hash="$(sha256sum "$KCONFIG_AUTOCONF" | awk '{print $1}')"
 fi
+if [ -s "$KCONFIG_AUTO_CONF" ]; then
+	auto_conf_before_hash="$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')"
+fi
+echo "=== kernel config sync ==="
+"$MAKE" "${MAKE_COMMON[@]}" olddefconfig
+config_sync=generated
 [ -s "$KCONFIG_AUTOCONF" ] || \
 	die "kernel config sync produced no $KCONFIG_AUTOCONF_REL"
 [ -s "$KCONFIG_AUTO_CONF" ] || \
@@ -104,6 +111,12 @@ fi
 config_hash="$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')"
 autoconf_hash="$(sha256sum "$KCONFIG_AUTOCONF" | awk '{print $1}')"
 auto_conf_hash="$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')"
+config_sync_changed=no
+if [ "$config_before_hash" != "$config_hash" ] || \
+	[ "$autoconf_before_hash" != "$autoconf_hash" ] || \
+	[ "$auto_conf_before_hash" != "$auto_conf_hash" ]; then
+	config_sync_changed=yes
+fi
 
 echo "=== kernel build: Image dtbs modules ==="
 "$MAKE" "${MAKE_COMMON[@]}" -j"$JOBS" Image dtbs modules
@@ -152,37 +165,68 @@ manifest_tmp=""
 
 rollback() {
 	local rc=$?
+	local restore_failed=0
 	trap - EXIT
 	set +e
 	printf 'ERROR: kernel installation failed; rolling back\n' >&2
 	if [ "$image_installed" -eq 1 ]; then
-		rm -rf "$ROOTFS/extlinux/Image"
+		rm -rf "$ROOTFS/extlinux/Image" || restore_failed=1
 	fi
 	if [ "$dtb_installed" -eq 1 ]; then
-		rm -rf "$ROOTFS/extlinux/sunxi.dtb"
+		rm -rf "$ROOTFS/extlinux/sunxi.dtb" || restore_failed=1
 	fi
 	if [ "$modules_installed" -eq 1 ]; then
-		rm -rf "$moddir"
+		rm -rf "$moddir" || restore_failed=1
 	fi
 	if [ "$image_backed_up" -eq 1 ]; then
-		mv "$backup_root/extlinux/Image" "$ROOTFS/extlinux/Image"
+		if ! mv -- "$backup_root/extlinux/Image" "$ROOTFS/extlinux/Image"; then
+			printf 'ERROR: cannot restore old Image from %s\n' \
+				"$backup_root/extlinux/Image" >&2
+			restore_failed=1
+		fi
 	fi
 	if [ "$dtb_backed_up" -eq 1 ]; then
-		mv "$backup_root/extlinux/sunxi.dtb" "$ROOTFS/extlinux/sunxi.dtb"
+		if ! mv -- "$backup_root/extlinux/sunxi.dtb" \
+			"$ROOTFS/extlinux/sunxi.dtb"; then
+			printf 'ERROR: cannot restore old DTB from %s\n' \
+				"$backup_root/extlinux/sunxi.dtb" >&2
+			restore_failed=1
+		fi
 	fi
 	if [ "$modules_backed_up" -eq 1 ]; then
-		mv "$backup_root/modules" "$moddir"
+		if ! mv -- "$backup_root/modules" "$moddir"; then
+			printf 'ERROR: cannot restore old module tree from %s\n' \
+				"$backup_root/modules" >&2
+			restore_failed=1
+		fi
 	fi
 	if [ "$manifest_replaced" -eq 1 ]; then
 		if [ "$manifest_backed_up" -eq 1 ]; then
-			cp -a "$backup_root/manifest" "$MANIFEST"
+			if ! cp -a "$backup_root/manifest" "$MANIFEST"; then
+				printf 'ERROR: cannot restore old manifest from %s\n' \
+					"$backup_root/manifest" >&2
+				restore_failed=1
+			fi
 		elif [ "$manifest_absent" -eq 1 ]; then
-			rm -f "$MANIFEST"
+			rm -f "$MANIFEST" || restore_failed=1
 		fi
 	fi
 	rm -f "$manifest_tmp"
-	rm -rf "$stage_root" "$txn_root"
+	rm -rf "$stage_root"
 	rm -rf "$AUTOGEN_DIR"
+	if [ "$restore_failed" -ne 0 ]; then
+		printf 'ERROR: rollback incomplete; transaction backup retained at: %s\n' \
+			"$txn_root" >&2
+		if [ "$modules_backed_up" -eq 1 ]; then
+			printf 'ERROR: old module tree backup retained at: %s\n' \
+				"$backup_root/modules" >&2
+			printf 'Restore it with: mv -- %q %q\n' \
+				"$backup_root/modules" "$moddir" >&2
+		fi
+		[ "$rc" -ne 0 ] || rc=1
+		exit "$rc"
+	fi
+	rm -rf "$txn_root"
 	exit "$rc"
 }
 trap rollback EXIT
@@ -207,7 +251,6 @@ module_count="$(find "$staged_moddir" -type f \( -name '*.ko' -o -name '*.ko.xz'
 	LC_ALL=C sort | wc -l)"
 [ "$module_count" -gt 0 ] || die "installed module tree contains no .ko files"
 mv "$staged_moddir" "$new_root/lib/modules/$RELEASE"
-moddir="$ROOTFS/lib/modules/$RELEASE"
 [ "$image_before" = "$(sha256sum "$IMAGE" | awk '{print $1}')" ] || \
 	die "kernel Image changed during module installation"
 [ "$dtb_before" = "$(sha256sum "$DTB" | awk '{print $1}')" ] || \
@@ -247,6 +290,10 @@ manifest_tmp="$MANIFEST.new"
 	printf '# kernel_autoconf_sha256=%s\n' "$autoconf_hash"
 	printf '# kernel_auto_conf_sha256=%s\n' "$auto_conf_hash"
 	printf '# kernel_config_sync=%s\n' "$config_sync"
+	printf '# kernel_config_sync_changed=%s\n' "$config_sync_changed"
+	printf '# kernel_config_before_sha256=%s\n' "$config_before_hash"
+	printf '# kernel_autoconf_before_sha256=%s\n' "$autoconf_before_hash"
+	printf '# kernel_auto_conf_before_sha256=%s\n' "$auto_conf_before_hash"
 	if git -C "$KERNEL_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
 		printf '# kernel_commit=%s\n' \
 			"$(git -C "$KERNEL_DIR" rev-parse HEAD)"
