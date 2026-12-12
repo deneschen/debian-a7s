@@ -30,6 +30,11 @@ with open(os.environ["MAKE_LOG"], "a", encoding="utf-8") as log:
 args = sys.argv[1:]
 kernel = Path(args[args.index("-C") + 1])
 if "olddefconfig" in args:
+    if os.environ.get("REQUIRE_GENERATED_MISSING") == "1":
+        autoconf = kernel / "include/generated/autoconf.h"
+        auto_conf = kernel / "include/config/auto.conf"
+        if autoconf.exists() or auto_conf.exists():
+            sys.exit(41)
     if os.environ.get("SKIP_CONFIG_SYNC") != "1":
         autoconf = kernel / "include/generated/autoconf.h"
         auto_conf = kernel / "include/config/auto.conf"
@@ -286,6 +291,14 @@ class KernelInstallTests(unittest.TestCase):
         self.assertLess(syncs[0], builds[0], calls)
         manifest = self.manifest.read_text(encoding="utf-8")
         self.assertIn("# kernel_config_sync_changed=no", manifest)
+
+    def test_existing_generated_config_is_removed_before_sync(self):
+        completed = self.run_install({"REQUIRE_GENERATED_MISSING": "1"})
+        self.assertEqual(completed.returncode, 0,
+                         completed.stdout + completed.stderr)
+        calls = self.make_calls()
+        syncs = [line for line in calls if line.rstrip().endswith("olddefconfig")]
+        self.assertEqual(len(syncs), 1, calls)
 
     def test_stale_generated_config_is_regenerated_before_build(self):
         autoconf = self.kernel / "include/generated/autoconf.h"

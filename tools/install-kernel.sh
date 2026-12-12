@@ -101,7 +101,9 @@ fi
 if [ -s "$KCONFIG_AUTO_CONF" ]; then
 	auto_conf_before_hash="$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')"
 fi
-echo "=== kernel config sync ==="
+echo "=== kernel config sync (forcing generated config rebuild) ==="
+rm -f -- "$KCONFIG_AUTOCONF" "$KCONFIG_AUTO_CONF" \
+	"${KCONFIG_AUTO_CONF}.cmd"
 "$MAKE" "${MAKE_COMMON[@]}" olddefconfig
 config_sync=generated
 [ -s "$KCONFIG_AUTOCONF" ] || \
