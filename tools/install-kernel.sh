@@ -6,6 +6,7 @@ DEFAULT_RELEASE=5.15.147-21-a733
 DEFAULT_LOCALVERSION=-21-a733
 IMAGE_REL=arch/arm64/boot/Image
 DTB_REL=arch/arm64/boot/dts/allwinner/sun60i-a733-cubie-a7s.dtb
+SUNXI_AUTOGEN_TEMPLATE="${A7S_SUNXI_AUTOGEN_TEMPLATE:-$SCRIPT_DIR/kernel/sunxi-autogen.h}"
 
 KERNEL_DIR=""
 ROOTFS=""
@@ -56,6 +57,25 @@ ROOTFS="$(cd "$ROOTFS" && pwd)"
 mkdir -p "$(dirname "$MANIFEST")"
 MANIFEST="$(cd "$(dirname "$MANIFEST")" && pwd)/$(basename "$MANIFEST")"
 
+[ -s "$SUNXI_AUTOGEN_TEMPLATE" ] || \
+	die "sunxi autogen template not found: $SUNXI_AUTOGEN_TEMPLATE"
+AUTOGEN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/a7s-kernel-autogen.XXXXXX")"
+cleanup_autogen() {
+	rm -rf "$AUTOGEN_DIR"
+}
+trap cleanup_autogen EXIT
+install -m 644 "$SUNXI_AUTOGEN_TEMPLATE" "$AUTOGEN_DIR/sunxi-autogen.h"
+autogen_hash="$(sha256sum "$AUTOGEN_DIR/sunxi-autogen.h" | awk '{print $1}')"
+autogen_template_hash="$(sha256sum "$SUNXI_AUTOGEN_TEMPLATE" | awk '{print $1}')"
+existing_autogen="$KERNEL_DIR/bsp/include/sunxi-autogen.h"
+autogen_existing=missing
+if [ -e "$existing_autogen" ]; then
+	existing_hash="$(sha256sum "$existing_autogen" | awk '{print $1}')"
+	[ "$existing_hash" = "$autogen_hash" ] || \
+		die "kernel tree has an unexpected sunxi-autogen.h; refusing to reuse unknown old header: $existing_autogen"
+	autogen_existing=matched
+fi
+
 MAKE_COMMON=(
 	-C "$KERNEL_DIR"
 	ARCH=arm64
@@ -64,6 +84,7 @@ MAKE_COMMON=(
 	BSP_TOP=bsp/
 	KERNEL_SRC_DIR="$KERNEL_DIR"
 	LOCALVERSION="$LOCALVERSION"
+	KCFLAGS="-I$AUTOGEN_DIR${KCFLAGS:+ $KCFLAGS}"
 )
 
 echo "=== kernel build: Image dtbs modules ==="
@@ -137,6 +158,7 @@ rollback() {
 	fi
 	rm -f "$manifest_tmp"
 	rm -rf "$stage_root" "$txn_root"
+	rm -rf "$AUTOGEN_DIR"
 	exit "$rc"
 }
 trap rollback EXIT
@@ -193,6 +215,10 @@ manifest_tmp="$MANIFEST.new"
 	printf '# kernel=%s\n' "$KERNEL_DIR"
 	printf '# kernel_release=%s\n' "$RELEASE"
 	printf '# kernel_localversion=%s\n' "$LOCALVERSION"
+	printf '# kernel_autogen_template=%s\n' "$SUNXI_AUTOGEN_TEMPLATE"
+	printf '# kernel_autogen_template_sha256=%s\n' "$autogen_template_hash"
+	printf '# kernel_autogen_sha256=%s\n' "$autogen_hash"
+	printf '# kernel_autogen_existing=%s\n' "$autogen_existing"
 	if git -C "$KERNEL_DIR" rev-parse --verify HEAD >/dev/null 2>&1; then
 		printf '# kernel_commit=%s\n' \
 			"$(git -C "$KERNEL_DIR" rev-parse HEAD)"
@@ -224,5 +250,6 @@ manifest_replaced=1
 sha256sum -c --quiet "$MANIFEST" || die "kernel manifest verification failed"
 trap - EXIT
 rm -rf "$stage_root" "$txn_root"
+rm -rf "$AUTOGEN_DIR"
 
 echo "configure-kernel-ok: $RELEASE"

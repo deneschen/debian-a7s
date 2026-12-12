@@ -7,6 +7,7 @@ ROOTFS="$WORKDIR/rootfs"
 ROOTFS_IMAGE="$WORKDIR/rootfs.ext4"
 DISK_IMAGE="$WORKDIR/debian-trixie-a7s.img"
 SEED_IMAGE="$WORKDIR/boot-seed-32M.img"
+SEED_VALIDATOR="$WORKDIR/tools/validate-seed.sh"
 BOOT0_DIR="${A7S_BOOT0_DIR:-$A7S_ROOT/boot0-A7S}"
 BOOT0="${A7S_BOOT0_BIN:-$BOOT0_DIR/build/boot0_sdcard_sun60iw2p1.bin}"
 FIP="${A7S_FIP_BIN:-$BOOT0_DIR/build/fip.bin}"
@@ -27,6 +28,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+bash "$SEED_VALIDATOR" "$SEED_IMAGE"
+
+if [[ "$INSIDE_FAKEROOT" -eq 1 && "${A7S_BOOT_PROVENANCE_OK:-0}" -ne 1 ]]; then
+  echo "refusing --inside-fakeroot without proven boot inputs" >&2
+  exit 1
+fi
+
 if [[ "$INSIDE_FAKEROOT" -eq 0 ]]; then
   boot_args=(--boot0-dir "$BOOT0_DIR" --manifest "$BOOT_MANIFEST")
   if [[ -n "${A7S_BOOT_BUILDER:-}" ]]; then
@@ -37,6 +45,7 @@ if [[ "$INSIDE_FAKEROOT" -eq 0 ]]; then
   fi
   bash "$WORKDIR/tools/build-boot-chain.sh" "${boot_args[@]}"
   bash "$WORKDIR/configure-rootfs.sh"
+  export A7S_BOOT_PROVENANCE_OK=1
   exec fakeroot -- bash "$0" --inside-fakeroot
 fi
 
@@ -52,6 +61,32 @@ for manifest in "$KERNEL_MANIFEST" "$BOOT_MANIFEST"; do
     exit 1
   fi
 done
+grep -qx '# build_skipped=0' "$BOOT_MANIFEST" || {
+  echo "boot manifest was not produced by a real build: $BOOT_MANIFEST" >&2
+  exit 1
+}
+grep -qx '# artifact_fresh=yes' "$BOOT_MANIFEST" || {
+  echo "boot manifest does not prove fresh artifacts: $BOOT_MANIFEST" >&2
+  exit 1
+}
+for key in boot0 atf uboot; do
+  grep -q "^# ${key}_commit=" "$BOOT_MANIFEST" || {
+    echo "boot manifest has no ${key} commit: $BOOT_MANIFEST" >&2
+    exit 1
+  }
+  grep -q "^# ${key}_fingerprint=" "$BOOT_MANIFEST" || {
+    echo "boot manifest has no ${key} fingerprint: $BOOT_MANIFEST" >&2
+    exit 1
+  }
+done
+grep -qE '^[0-9a-f]{64} [ *]' "$KERNEL_MANIFEST" || {
+  echo "kernel manifest has no artifact hashes: $KERNEL_MANIFEST" >&2
+  exit 1
+}
+grep -qE '^[0-9a-f]{64} [ *]' "$BOOT_MANIFEST" || {
+  echo "boot manifest has no artifact hashes: $BOOT_MANIFEST" >&2
+  exit 1
+}
 
 mkdir -p "$BUILD_DIR"
 {
