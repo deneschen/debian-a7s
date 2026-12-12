@@ -54,6 +54,31 @@ class HostFlashTests(unittest.TestCase):
         if completed.returncode != 0:
             self.skipTest("target filesystem does not support 512-byte O_DIRECT")
 
+    def make_component_rollback_case(self):
+        partition = self.root / "partition"
+        (partition / "extlinux").mkdir(parents=True)
+        (partition / "extlinux/extlinux.conf").write_text(
+            "old\n", encoding="ascii")
+        config = self.root / "extlinux.conf"
+        config.write_text("new\n", encoding="ascii")
+        boot0 = self.root / "boot0.bin"
+        boot0_data = bytearray(1536)
+        boot0_data[4:12] = b"eGON.BT0"
+        boot0_data[-8:] = b"BOOT0END"
+        boot0.write_bytes(boot0_data)
+        fip = self.root / "fip.bin"
+        fip_data = bytearray(77 * 512)
+        fip_data[0:4] = b"\x01\x00\x64\xaa"
+        fip_data[-8:] = b"FIPEND!!"
+        fip.write_bytes(fip_data)
+        target = self.root / "target.bin"
+        original = bytes((index * 29 + 5) & 0xff
+                         for index in range(20 * 1024 * 1024))
+        target.write_bytes(original)
+        temp = self.root / "temp"
+        temp.mkdir()
+        return partition, config, boot0, fip, target, original, temp
+
     def test_layout_matches_share_flash_contract(self):
         completed = self.run_shell(
             'printf "%s\\n" "$BLOCK_SIZE" "$BOOT0_SECTOR" '
@@ -93,9 +118,11 @@ class HostFlashTests(unittest.TestCase):
             'preflight_extlinux() { printf "preflight\\n" >>"$LOG"; }\n'
             'probe_direct_io() { printf "probe\\n" >>"$LOG"; }\n'
             'verify_extlinux_snapshot() { printf "verify\\n" >>"$LOG"; }\n'
+            'begin_component_transaction() { printf "backup\\n" >>"$LOG"; }\n'
             'write_verified_range() { printf "write:%s:%s\\n" "$3" "$2" >>"$LOG"; }\n'
             'sync_target() { printf "sync\\n" >>"$LOG"; }\n'
             'publish_extlinux() { printf "publish\\n" >>"$LOG"; }\n'
+            'commit_component_transaction() { printf "commit\\n" >>"$LOG"; }\n'
             'DEVICE=/dev/fake\n'
             'BOOT0_IMAGE=/tmp/boot0\n'
             'FIP_IMAGE=/tmp/fip\n'
@@ -109,11 +136,13 @@ class HostFlashTests(unittest.TestCase):
             "preflight",
             "probe",
             "verify",
+            "backup",
             "write:boot0:256",
             "write:fip primary:32800",
             "write:fip backup:24576",
             "sync",
             "publish",
+            "commit",
         ])
 
     def test_unmount_failure_prevents_component_writes(self):
@@ -219,6 +248,8 @@ class HostFlashTests(unittest.TestCase):
             'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
             'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
             'probe_direct_io() { :; }\n'
+            'begin_component_transaction() { :; }\n'
+            'commit_component_transaction() { :; }\n'
             'write_verified_range() {\n'
             '  printf "write:%s\\n" "$3" >>"$LOG"\n'
             '  if [ ! -e "$ROOT/wrote" ]; then\n'
@@ -243,6 +274,196 @@ class HostFlashTests(unittest.TestCase):
             "new\n")
         self.assertEqual(config.read_text(encoding="ascii"), "drifted\n")
         self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
+
+    def test_snapshot_tamper_after_write_restores_component_ranges(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'dd() {\n'
+            '  command dd "$@"; local rc=$?\n'
+            '  case " $* " in\n'
+            '    *" of=$TARGET "*) if [ ! -e "$MUTATED" ]; then\n'
+            '      : >"$MUTATED"\n'
+            '      chmod u+w "$EXTLINUX_SNAPSHOT"\n'
+            '      printf "tampered\\n" >"$EXTLINUX_SNAPSHOT"\n'
+            '    fi ;;\n'
+            '  esac\n'
+            '  return "$rc"\n'
+            '}\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'MUTATED={str(self.root / "mutated")!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("preflight snapshot changed before publication",
+                      completed.stderr)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-extlinux-snapshot.*")), [])
+        self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
+
+    def test_publish_mount_failure_restores_component_ranges(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() {\n'
+            '  local count=0\n'
+            '  [ -f "$MOUNT_COUNT" ] && count="$(cat "$MOUNT_COUNT")"\n'
+            '  count=$((count + 1))\n'
+            '  printf "%s\\n" "$count" >"$MOUNT_COUNT"\n'
+            '  if [ "$count" -ge 2 ]; then return 9; fi\n'
+            '  MOUNT_POINT="${@: -1}"\n'
+            '  cp -a "$PARTITION/." "$MOUNT_POINT/"\n'
+            '}\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            f'MOUNT_COUNT={str(self.root / "mount-count")!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("cannot mount extlinux partition", completed.stderr)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
+
+    def test_later_component_failure_rolls_back_earlier_write(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'dd() {\n'
+            '  case " $* " in\n'
+            '    *" if=$FIP_IMAGE "*" seek=32800 "*) return 1 ;;\n'
+            '  esac\n'
+            '  command dd "$@"\n'
+            '}\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("fip primary write failed", completed.stderr)
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual(
+            (partition / "extlinux/extlinux.conf").read_text(encoding="ascii"),
+            "old\n")
+        self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
+
+    def test_restore_failure_retains_backup_and_reports_recovery(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'dd() {\n'
+            '  case " $* " in\n'
+            '    *" if=$TMPDIR/"*" of=$TARGET "*) return 1 ;;\n'
+            '  esac\n'
+            '  command dd "$@"\n'
+            '}\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp)})
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("rollback incomplete", completed.stderr)
+        self.assertIn("Restore it with:", completed.stderr)
+        transactions = list(temp.glob("a7s-flash-txn.*"))
+        self.assertEqual(len(transactions), 1, transactions)
+        self.assertTrue((transactions[0] / "backup/boot0.bin").exists())
+        self.assertTrue((transactions[0] / "backup/fip-primary.bin").exists())
+        self.assertTrue((transactions[0] / "backup/fip-backup.bin").exists())
+        self.assertIn(str(transactions[0] / "backup/boot0.bin"),
+                      completed.stderr)
+        self.assertNotEqual(target.read_bytes(), original)
+
+    def test_component_backup_uses_direct_io_and_is_removed_on_success(self):
+        self.require_direct_io()
+        partition, config, boot0, fip, target, original, temp = \
+            self.make_component_rollback_case()
+        dd_log = self.root / "dd.log"
+        completed = self.run_shell(
+            'unmount_device_tree() { printf "unmount\\n" >>"$LOG"; }\n'
+            'mount() { MOUNT_POINT="${@: -1}"; cp -a "$PARTITION/." "$MOUNT_POINT/"; }\n'
+            'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
+            'dd() { printf "%s\\n" "$*" >>"$DDLOG"; command dd "$@"; }\n'
+            'DEVICE=/dev/fake\n'
+            f'TARGET={str(target)!r}\n'
+            f'BOOT0_IMAGE={str(boot0)!r}\n'
+            f'FIP_IMAGE={str(fip)!r}\n'
+            'EXTLINUX_SOURCE=/dev/fake1\n'
+            'EXTLINUX_REL=extlinux\n'
+            f'DEFAULT_EXTLINUX={str(config)!r}\n'
+            f'PARTITION={str(partition)!r}\n'
+            'write_components\n',
+            env={"TMPDIR": str(temp), "DDLOG": str(dd_log)})
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        backup_lines = [
+            line for line in dd_log.read_text(encoding="utf-8").splitlines()
+            if f"of={temp}/a7s-flash-txn" in line
+        ]
+        self.assertEqual(len(backup_lines), 3, backup_lines)
+        for sector in ("256", "24576", "32800"):
+            matching = [line for line in backup_lines
+                        if f"skip={sector}" in line]
+            self.assertEqual(len(matching), 1, (sector, backup_lines))
+            self.assertIn("iflag=direct", matching[0])
+            self.assertIn(f"if={target}", matching[0])
+        self.assertEqual(list(temp.glob("a7s-flash-txn.*")), [])
+        contents = target.read_bytes()
+        occupied = bytearray(len(contents))
+        boot0_payload = boot0.read_bytes()
+        fip_payload = fip.read_bytes()
+        occupied[256 * 512:256 * 512 + len(boot0_payload)] = \
+            b"\x01" * len(boot0_payload)
+        for sector in (24576, 32800):
+            start = sector * 512
+            occupied[start:start + len(fip_payload)] = \
+                b"\x01" * len(fip_payload)
+        for index, changed in enumerate(occupied):
+            if not changed:
+                self.assertEqual(contents[index], original[index], index)
 
     def test_real_preflight_write_and_publish_with_regular_files(self):
         self.require_direct_io()

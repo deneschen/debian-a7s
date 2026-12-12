@@ -513,11 +513,12 @@ class GpuManifestTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_helper(self, extra_env=None):
+    def run_helper(self, extra_env=None, *extra_args):
         env = dict(self.env)
         env.update(extra_env or {})
         return subprocess.run(
             ["bash", str(GPU_MANIFEST),
+             *extra_args,
              "--source", str(self.source),
              "--installed", str(self.installed),
              "--manifest", str(self.manifest),
@@ -559,6 +560,47 @@ class GpuManifestTests(unittest.TestCase):
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("GPU module vermagic mismatch", completed.stderr)
         self.assertFalse(self.manifest.exists())
+
+    def test_verify_accepts_generated_manifest(self):
+        completed = self.run_helper()
+        self.assertEqual(completed.returncode, 0,
+                         completed.stdout + completed.stderr)
+        completed = self.run_helper(None, "--verify")
+        self.assertEqual(completed.returncode, 0,
+                         completed.stdout + completed.stderr)
+        self.assertIn("gpu-module-manifest-ok", completed.stdout)
+
+    def test_verify_rejects_unrelated_manifest_entry(self):
+        completed = self.run_helper()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        unrelated = self.root / "unrelated.bin"
+        unrelated.write_bytes(b"unrelated\n")
+        digest = hashlib.sha256(unrelated.read_bytes()).hexdigest()
+        with self.manifest.open("a", encoding="ascii") as stream:
+            stream.write(f"{digest}  {unrelated}\n")
+        completed = self.run_helper(None, "--verify")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("exactly two artifact hashes", completed.stderr)
+
+    def test_verify_rejects_changed_installed_module(self):
+        completed = self.run_helper()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.installed.write_bytes(b"changed after manifest\n")
+        completed = self.run_helper(None, "--verify")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("differs from built source", completed.stderr)
+
+    def test_verify_rejects_wrong_release_header(self):
+        completed = self.run_helper()
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        text = self.manifest.read_text(encoding="ascii")
+        self.manifest.write_text(
+            text.replace("# gpu_module_release=5.15.147-21-a733",
+                         "# gpu_module_release=wrong"),
+            encoding="ascii")
+        completed = self.run_helper(None, "--verify")
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("release mismatch", completed.stderr)
 
 
 class BootChainTests(unittest.TestCase):
@@ -868,6 +910,8 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
             "truncate -s 1048576 \"$out\"\n"
         ))
         self.write_executable("e2fsck", "#!/usr/bin/env bash\nexit 0\n")
+        self.write_executable(
+            "modinfo", "#!/bin/sh\nprintf '%s\\n' \"${MODINFO_VALUE:-}\"\n")
         self.seed = self.workdir / "boot-seed-32M.img"
         self.write_seed()
         self.boot0 = self.root / "boot0.bin"
@@ -887,8 +931,19 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
             f"{kernel_hash}  {self.kernel_image}\n",
             encoding="ascii")
         self.gpu_manifest = self.workdir / "build/gpu-module.sha256"
-        self.gpu_module = self.root / "pvrsrvkm.ko"
-        self.gpu_module.write_bytes(b"gpu-module\n")
+        self.release = "5.15.147-21-a733"
+        self.kernel = self.root / "linux-5.15.147-a7s"
+        self.gpu_source = (
+            self.kernel / "bsp/modules/gpu/img-bxm/linux/rogue_km/"
+            "binary_sunxi_linux_nulldrmws_release/target_aarch64/kbuild/"
+            "pvrsrvkm.ko")
+        self.gpu_source.parent.mkdir(parents=True)
+        self.gpu_source.write_bytes(b"gpu-module\n")
+        self.gpu_installed = (
+            self.workdir / f"rootfs/lib/modules/{self.release}/extra/"
+            "pvrsrvkm.ko")
+        self.gpu_installed.parent.mkdir(parents=True)
+        self.gpu_installed.write_bytes(b"gpu-module\n")
         self.write_gpu_manifest()
         self.boot_manifest = self.workdir / "build/boot-inputs.sha256"
         self.write_boot_manifest()
@@ -936,12 +991,18 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
             encoding="ascii")
 
     def write_gpu_manifest(self):
-        gpu_hash = hashlib.sha256(self.gpu_module.read_bytes()).hexdigest()
+        source_hash = hashlib.sha256(self.gpu_source.read_bytes()).hexdigest()
+        installed_hash = hashlib.sha256(
+            self.gpu_installed.read_bytes()).hexdigest()
         self.gpu_manifest.write_text(
-            "# gpu_module_release=5.15.147-21-a733\n"
-            f"# gpu_module_source={self.gpu_module}\n"
-            f"# gpu_module_source_sha256={gpu_hash}\n"
-            f"{gpu_hash}  {self.gpu_module}\n",
+            f"# gpu_module_release={self.release}\n"
+            f"# gpu_module_source={self.gpu_source}\n"
+            f"# gpu_module_source_sha256={source_hash}\n"
+            f"# gpu_module_installed={self.gpu_installed}\n"
+            f"# gpu_module_installed_sha256={installed_hash}\n"
+            f"# gpu_module_vermagic={self.release} SMP preempt mod_unload aarch64\n"
+            f"{source_hash}  {self.gpu_source}\n"
+            f"{installed_hash}  {self.gpu_installed}\n",
             encoding="ascii")
 
     def make_rootfs(self):
@@ -960,6 +1021,8 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
                "A7S_ROOT": str(self.root),
                "A7S_BOOT0_BIN": str(self.boot0),
                "A7S_FIP_BIN": str(self.fip),
+               "MODINFO_VALUE":
+                   "5.15.147-21-a733 SMP preempt mod_unload aarch64",
                "LC_ALL": "C"}
         if provenance:
             env["A7S_BOOT_PROVENANCE_OK"] = "1"
@@ -1045,10 +1108,126 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
         self.assertFalse(self.mke2fs_log.exists())
 
     def test_gpu_artifact_hash_mismatch_fails_before_mke2fs(self):
-        self.gpu_module.write_bytes(b"changed\n")
+        self.gpu_installed.write_bytes(b"changed\n")
         completed = self.run_build()
         self.assertNotEqual(completed.returncode, 0)
         self.assertIn("FAILED", completed.stdout + completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_unrelated_gpu_entry_fails_before_mke2fs(self):
+        unrelated = self.root / "unrelated.bin"
+        unrelated.write_bytes(b"unrelated\n")
+        digest = hashlib.sha256(unrelated.read_bytes()).hexdigest()
+        self.gpu_manifest.write_text(
+            f"# gpu_module_release={self.release}\n"
+            f"{digest}  {unrelated}\n",
+            encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("GPU manifest", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_missing_source_hash_fails_before_mke2fs(self):
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        lines = [
+            line for line in text.splitlines()
+            if not line.endswith(f"  {self.gpu_source}")
+        ]
+        self.gpu_manifest.write_text("\n".join(lines) + "\n",
+                                     encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("GPU manifest", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_missing_installed_hash_fails_before_mke2fs(self):
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        lines = [
+            line for line in text.splitlines()
+            if not line.endswith(f"  {self.gpu_installed}")
+        ]
+        self.gpu_manifest.write_text("\n".join(lines) + "\n",
+                                     encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("GPU manifest", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_wrong_release_fails_before_mke2fs(self):
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        self.gpu_manifest.write_text(
+            text.replace(f"# gpu_module_release={self.release}",
+                         "# gpu_module_release=0.0.0-wrong"),
+            encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("release mismatch", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_wrong_vermagic_fails_before_mke2fs(self):
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        self.gpu_manifest.write_text(
+            text.replace(
+                f"# gpu_module_vermagic={self.release} "
+                "SMP preempt mod_unload aarch64",
+                "# gpu_module_vermagic=wrong"),
+            encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("vermagic", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_self_consistent_content_mismatch_is_rejected(self):
+        self.gpu_installed.write_bytes(b"tampered installed module\n")
+        installed_hash = hashlib.sha256(
+            self.gpu_installed.read_bytes()).hexdigest()
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        lines = []
+        for line in text.splitlines():
+            if line.startswith("# gpu_module_installed_sha256="):
+                lines.append(f"# gpu_module_installed_sha256={installed_hash}")
+            elif line.endswith(f"  {self.gpu_installed}"):
+                lines.append(f"{installed_hash}  {self.gpu_installed}")
+            else:
+                lines.append(line)
+        self.gpu_manifest.write_text("\n".join(lines) + "\n",
+                                     encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("differs from built source", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_path_must_match_expected_source(self):
+        alias = self.root / "alias-pvrsrvkm.ko"
+        alias.write_bytes(self.gpu_source.read_bytes())
+        digest = hashlib.sha256(alias.read_bytes()).hexdigest()
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        lines = []
+        for line in text.splitlines():
+            if line.startswith("# gpu_module_source="):
+                lines.append(f"# gpu_module_source={alias}")
+            elif line.endswith(f"  {self.gpu_source}"):
+                lines.append(f"{digest}  {alias}")
+            else:
+                lines.append(line)
+        self.gpu_manifest.write_text("\n".join(lines) + "\n",
+                                     encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("source path mismatch", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_gpu_manifest_missing_header_fails_before_mke2fs(self):
+        text = self.gpu_manifest.read_text(encoding="ascii")
+        lines = [
+            line for line in text.splitlines()
+            if not line.startswith("# gpu_module_vermagic=")
+        ]
+        self.gpu_manifest.write_text("\n".join(lines) + "\n",
+                                     encoding="ascii")
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("gpu_module_vermagic", completed.stderr)
         self.assertFalse(self.mke2fs_log.exists())
 
 
