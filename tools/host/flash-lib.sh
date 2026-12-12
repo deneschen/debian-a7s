@@ -17,6 +17,13 @@ EXTLINUX_SNAPSHOT=""
 EXTLINUX_SNAPSHOT_SOURCE=""
 EXTLINUX_SNAPSHOT_SHA256=""
 EXTLINUX_SNAPSHOT_SIZE=0
+FLASH_TXN_DIR=""
+FLASH_TXN_ACTIVE=0
+FLASH_TXN_KEEP=0
+FLASH_BOOT0_SIZE=0
+FLASH_BOOT0_HASH=""
+FLASH_FIP_SIZE=0
+FLASH_FIP_HASH=""
 
 die() {
 	printf 'ERROR: %s\n' "$*" >&2
@@ -166,6 +173,8 @@ write_verified_range() {
 	local image="$1"
 	local sector="$2"
 	local label="$3"
+	local expected_size="${4:-}"
+	local expected_hash="${5:-}"
 	local target="${TARGET:-${DEVICE:-}}"
 	local image_size blocks source_before source_after readback_hash
 	local tmp err
@@ -177,8 +186,16 @@ write_verified_range() {
 	[ $((image_size % BLOCK_SIZE)) -eq 0 ] || \
 		die "$label source is not 512-byte aligned: $image_size"
 	blocks=$((image_size / BLOCK_SIZE))
+	if [ -n "$expected_size" ]; then
+		[ "$image_size" -eq "$expected_size" ] || \
+			die "$label source size changed since backup: got $image_size, expected $expected_size"
+	fi
 
 	source_before="$(file_hash "$image")"
+	if [ -n "$expected_hash" ]; then
+		[ "$source_before" = "$expected_hash" ] || \
+			die "$label source changed since backup: $image"
+	fi
 	if ! dd if="$image" of="$target" bs="$BLOCK_SIZE" seek="$sector" \
 		count="$blocks" conv=notrunc,fsync status=none; then
 		die "$label write failed: $target at sector $sector"
@@ -212,6 +229,210 @@ write_verified_range() {
 	fi
 	rm -f "$tmp" "$err"
 	info "$label verified at sector $sector: sha256=$source_before"
+}
+
+backup_component_range() {
+	local target="$1"
+	local sector="$2"
+	local label="$3"
+	local size="$4"
+	local blocks backup meta err reason actual_size actual_hash
+
+	[ "$size" -gt 0 ] || die "$label backup size is zero"
+	[ $((size % BLOCK_SIZE)) -eq 0 ] || \
+		die "$label backup size is not 512-byte aligned: $size"
+	blocks=$((size / BLOCK_SIZE))
+	mkdir -p "$FLASH_TXN_DIR/backup"
+	backup="$FLASH_TXN_DIR/backup/$label.bin"
+	err="$FLASH_TXN_DIR/$label.backup.err"
+	if ! dd if="$target" of="$backup" bs="$BLOCK_SIZE" skip="$sector" \
+		count="$blocks" iflag=direct,fullblock status=none 2>"$err"; then
+		reason="$(tr '\n' ' ' <"$err")"
+		rm -f "$err"
+		if direct_io_error_is_unsupported "$reason"; then
+			die "$label backup direct I/O unsupported: ${reason:-EINVAL}"
+		fi
+		die "$label backup read failed: ${reason:-unknown error}"
+	fi
+	rm -f "$err"
+	actual_size="$(file_size "$backup")"
+	[ "$actual_size" -eq "$size" ] || \
+		die "$label backup short read: got $actual_size, expected $size"
+	actual_hash="$(file_hash "$backup")"
+	meta="$FLASH_TXN_DIR/backup/$label.meta"
+	printf '%s %s %s %s\n' \
+		"$label" "$sector" "$size" "$actual_hash" >"$meta"
+}
+
+begin_component_transaction() {
+	local target="$1"
+
+	[ -n "$target" ] || die "component transaction target is not set"
+	FLASH_BOOT0_SIZE="$(file_size "$BOOT0_IMAGE")"
+	FLASH_BOOT0_HASH="$(file_hash "$BOOT0_IMAGE")"
+	FLASH_FIP_SIZE="$(file_size "$FIP_IMAGE")"
+	FLASH_FIP_HASH="$(file_hash "$FIP_IMAGE")"
+	FLASH_TXN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/a7s-flash-txn.XXXXXX")" || \
+		die "cannot create component transaction directory"
+	FLASH_TXN_DIR="$(cd "$FLASH_TXN_DIR" && pwd)"
+	FLASH_TXN_ACTIVE=0
+	FLASH_TXN_KEEP=0
+	backup_component_range "$target" "$BOOT0_SECTOR" boot0 \
+		"$FLASH_BOOT0_SIZE"
+	backup_component_range "$target" "$FIP_PRIMARY_SECTOR" \
+		fip-primary "$FLASH_FIP_SIZE"
+	backup_component_range "$target" "$FIP_BACKUP_SECTOR" \
+		fip-backup "$FLASH_FIP_SIZE"
+	FLASH_TXN_ACTIVE=1
+	info "component rollback backup ready: $FLASH_TXN_DIR"
+}
+
+print_component_recovery() {
+	local label="$1"
+	local sector="$2"
+	local size="$3"
+	local backup="$4"
+	local target="$5"
+	local blocks=$((size / BLOCK_SIZE))
+
+	printf 'ERROR: %s restore failed; backup retained at: %s\n' \
+		"$label" "$backup" >&2
+	printf 'Restore it with: dd if=%s of=%s bs=%s seek=%s count=%s conv=notrunc,fsync\n' \
+		"$backup" "$target" "$BLOCK_SIZE" "$sector" "$blocks" >&2
+}
+
+restore_component_transaction() {
+	local target="${TARGET:-${DEVICE:-}}"
+	local label sector size expected_hash backup meta blocks
+	local tmp err reason actual_size actual_hash
+	local failed=0 count=0
+
+	set +e
+	if [ -z "$FLASH_TXN_DIR" ]; then
+		printf 'ERROR: component rollback backup is missing\n' >&2
+		return 1
+	fi
+	if [ -z "$target" ]; then
+		printf 'ERROR: component rollback target is not set\n' >&2
+		printf 'ERROR: rollback incomplete; transaction backup retained at: %s\n' \
+			"$FLASH_TXN_DIR" >&2
+		return 1
+	fi
+
+	for meta in "$FLASH_TXN_DIR"/backup/*.meta; do
+		[ -f "$meta" ] || continue
+		read -r label sector size expected_hash <"$meta"
+		count=$((count + 1))
+		backup="$FLASH_TXN_DIR/backup/$label.bin"
+		if [ ! -s "$backup" ]; then
+			printf 'ERROR: %s rollback backup is missing: %s\n' \
+				"$label" "$backup" >&2
+			failed=1
+			continue
+		fi
+		if [ "$(file_size "$backup")" -ne "$size" ]; then
+			printf 'ERROR: %s rollback backup size changed: %s\n' \
+				"$label" "$backup" >&2
+			print_component_recovery "$label" "$sector" "$size" \
+				"$backup" "$target"
+			failed=1
+			continue
+		fi
+		if [ "$(file_hash "$backup")" != "$expected_hash" ]; then
+			printf 'ERROR: %s rollback backup hash changed: %s\n' \
+				"$label" "$backup" >&2
+			print_component_recovery "$label" "$sector" "$size" \
+				"$backup" "$target"
+			failed=1
+			continue
+		fi
+		blocks=$((size / BLOCK_SIZE))
+		if ! dd if="$backup" of="$target" bs="$BLOCK_SIZE" \
+			seek="$sector" count="$blocks" conv=notrunc,fsync \
+			status=none; then
+			printf 'ERROR: cannot restore %s at sector %s\n' \
+				"$label" "$sector" >&2
+			print_component_recovery "$label" "$sector" "$size" \
+				"$backup" "$target"
+			failed=1
+			continue
+		fi
+		sync_target
+		tmp="$(mktemp "${TMPDIR:-/tmp}/a7s-flash-restore.XXXXXX")"
+		err="$(mktemp "${TMPDIR:-/tmp}/a7s-flash-restore-err.XXXXXX")"
+		if ! dd if="$target" of="$tmp" bs="$BLOCK_SIZE" skip="$sector" \
+			count="$blocks" iflag=direct,fullblock status=none 2>"$err"; then
+			reason="$(tr '\n' ' ' <"$err")"
+			printf 'ERROR: %s restore readback failed: %s\n' \
+				"$label" "${reason:-unknown error}" >&2
+			print_component_recovery "$label" "$sector" "$size" \
+				"$backup" "$target"
+			rm -f "$tmp" "$err"
+			failed=1
+			continue
+		fi
+		actual_size="$(file_size "$tmp")"
+		actual_hash="$(file_hash "$tmp")"
+		if [ "$actual_size" -ne "$size" ] || \
+			[ "$actual_hash" != "$expected_hash" ] || \
+			! cmp -s "$backup" "$tmp"; then
+			printf 'ERROR: %s restore readback mismatch at sector %s\n' \
+				"$label" "$sector" >&2
+			print_component_recovery "$label" "$sector" "$size" \
+				"$backup" "$target"
+			rm -f "$tmp" "$err"
+			failed=1
+			continue
+		fi
+		rm -f "$tmp" "$err"
+		info "$label restored at sector $sector: sha256=$expected_hash"
+	done
+
+	if [ "$count" -ne 3 ]; then
+		printf 'ERROR: component rollback backup set is incomplete (%s of 3)\n' \
+			"$count" >&2
+		failed=1
+	fi
+	if [ "$failed" -ne 0 ]; then
+		printf 'ERROR: rollback incomplete; transaction backup retained at: %s\n' \
+			"$FLASH_TXN_DIR" >&2
+		return 1
+	fi
+	info "component rollback complete: $FLASH_TXN_DIR"
+	rm -rf -- "$FLASH_TXN_DIR"
+	FLASH_TXN_DIR=""
+	FLASH_TXN_ACTIVE=0
+	return 0
+}
+
+commit_component_transaction() {
+	local directory="$FLASH_TXN_DIR"
+
+	[ -n "$directory" ] || return 0
+	FLASH_TXN_ACTIVE=0
+	FLASH_TXN_KEEP=0
+	if ! rm -rf -- "$directory"; then
+		die "cannot remove component transaction backup: $directory"
+	fi
+	FLASH_TXN_DIR=""
+	info "component transaction committed: $directory"
+}
+
+component_transaction_exit() {
+	local status=$?
+
+	if [ "$FLASH_TXN_ACTIVE" -eq 1 ]; then
+		if ! restore_component_transaction; then
+			status=1
+			FLASH_TXN_KEEP=1
+		fi
+	fi
+	if [ "$FLASH_TXN_KEEP" -eq 0 ] && [ -n "$FLASH_TXN_DIR" ]; then
+		rm -rf -- "$FLASH_TXN_DIR"
+		FLASH_TXN_DIR=""
+	fi
+	cleanup_extlinux_snapshot
+	exit "$status"
 }
 
 cleanup_extlinux_snapshot() {
@@ -415,6 +636,8 @@ publish_extlinux() {
 
 _write_components_impl() {
 	local target="${TARGET:-${DEVICE:-}}"
+
+	trap component_transaction_exit EXIT
 	cleanup_extlinux_snapshot
 	validate_boot0_file "$BOOT0_IMAGE"
 	validate_fip_file "$FIP_IMAGE"
@@ -426,14 +649,19 @@ _write_components_impl() {
 	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
 		verify_extlinux_snapshot
 	fi
-	write_verified_range "$BOOT0_IMAGE" "$BOOT0_SECTOR" boot0
-	write_verified_range "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip primary"
-	write_verified_range "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip backup"
+	begin_component_transaction "$target"
+	write_verified_range "$BOOT0_IMAGE" "$BOOT0_SECTOR" boot0 \
+		"$FLASH_BOOT0_SIZE" "$FLASH_BOOT0_HASH"
+	write_verified_range "$FIP_IMAGE" "$FIP_PRIMARY_SECTOR" "fip primary" \
+		"$FLASH_FIP_SIZE" "$FLASH_FIP_HASH"
+	write_verified_range "$FIP_IMAGE" "$FIP_BACKUP_SECTOR" "fip backup" \
+		"$FLASH_FIP_SIZE" "$FLASH_FIP_HASH"
 	sync_target
 	if [ -n "${EXTLINUX_SOURCE:-}" ]; then
 		publish_extlinux "$EXTLINUX_SOURCE" "$EXTLINUX_REL" "$EXTLINUX_SNAPSHOT" || \
 			die "boot images verified, but extlinux publication failed"
 	fi
+	commit_component_transaction
 	info "PASS: boot0 and both FIP copies match their source SHA-256"
 }
 

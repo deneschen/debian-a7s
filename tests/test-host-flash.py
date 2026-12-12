@@ -392,6 +392,7 @@ class HostFlashTests(unittest.TestCase):
             'umount() { cp -a "$MOUNT_POINT/." "$PARTITION/"; }\n'
             'dd() {\n'
             '  case " $* " in\n'
+            '    *" if=$FIP_IMAGE "*" seek=32800 "*) return 1 ;;\n'
             '    *" if=$TMPDIR/"*" of=$TARGET "*) return 1 ;;\n'
             '  esac\n'
             '  command dd "$@"\n'
