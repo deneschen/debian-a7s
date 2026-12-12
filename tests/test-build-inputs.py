@@ -897,6 +897,8 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
         (self.workdir / "build").mkdir()
         shutil.copy2(BUILD_IMAGE, self.workdir / "build-image.sh")
         shutil.copy2(VALIDATE_SEED, self.workdir / "tools/validate-seed.sh")
+        shutil.copy2(GPU_MANIFEST,
+                     self.workdir / "tools/write-gpu-manifest.sh")
         (self.workdir / "tests/test-rootfs-image-metadata.sh").write_text(
             "#!/usr/bin/env bash\nexit 0\n", encoding="ascii")
         self.bin = self.root / "bin"
@@ -1107,11 +1109,26 @@ class BuildImageInsideFakerootTests(unittest.TestCase):
         self.assertIn("missing build provenance", completed.stderr)
         self.assertFalse(self.mke2fs_log.exists())
 
+    def test_missing_gpu_source_file_fails_before_mke2fs(self):
+        self.gpu_source.unlink()
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("built GPU module not found", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
+    def test_missing_installed_gpu_module_fails_before_mke2fs(self):
+        self.gpu_installed.unlink()
+        completed = self.run_build()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("installed GPU module not found", completed.stderr)
+        self.assertFalse(self.mke2fs_log.exists())
+
     def test_gpu_artifact_hash_mismatch_fails_before_mke2fs(self):
         self.gpu_installed.write_bytes(b"changed\n")
         completed = self.run_build()
         self.assertNotEqual(completed.returncode, 0)
-        self.assertIn("FAILED", completed.stdout + completed.stderr)
+        self.assertIn("differs from built source",
+                      completed.stdout + completed.stderr)
         self.assertFalse(self.mke2fs_log.exists())
 
     def test_unrelated_gpu_entry_fails_before_mke2fs(self):

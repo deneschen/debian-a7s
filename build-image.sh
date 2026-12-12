@@ -11,6 +11,10 @@ SEED_VALIDATOR="$WORKDIR/tools/validate-seed.sh"
 BOOT0_DIR="${A7S_BOOT0_DIR:-$A7S_ROOT/boot0-A7S}"
 BOOT0="${A7S_BOOT0_BIN:-$BOOT0_DIR/build/boot0_sdcard_sun60iw2p1.bin}"
 FIP="${A7S_FIP_BIN:-$BOOT0_DIR/build/fip.bin}"
+KERNEL_DIR="${A7S_KERNEL_DIR:-$A7S_ROOT/linux-5.15.147-a7s}"
+GPU_RELEASE="${A7S_KERNEL_RELEASE:-5.15.147-21-a733}"
+GPU_SOURCE="$KERNEL_DIR/bsp/modules/gpu/img-bxm/linux/rogue_km/binary_sunxi_linux_nulldrmws_release/target_aarch64/kbuild/pvrsrvkm.ko"
+GPU_INSTALLED="$ROOTFS/lib/modules/$GPU_RELEASE/extra/pvrsrvkm.ko"
 BUILD_DIR="$WORKDIR/build"
 KERNEL_MANIFEST="$BUILD_DIR/kernel-inputs.sha256"
 BOOT_MANIFEST="$BUILD_DIR/boot-inputs.sha256"
@@ -62,6 +66,11 @@ for manifest in "$KERNEL_MANIFEST" "$BOOT_MANIFEST" "$GPU_MANIFEST"; do
     exit 1
   fi
 done
+bash "$WORKDIR/tools/write-gpu-manifest.sh" --verify \
+  --source "$GPU_SOURCE" \
+  --installed "$GPU_INSTALLED" \
+  --manifest "$GPU_MANIFEST" \
+  --release "$GPU_RELEASE"
 grep -qx '# build_skipped=0' "$BOOT_MANIFEST" || {
   echo "boot manifest was not produced by a real build: $BOOT_MANIFEST" >&2
   exit 1
