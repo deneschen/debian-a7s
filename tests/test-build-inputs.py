@@ -279,6 +279,10 @@ class KernelInstallTests(unittest.TestCase):
         self.assertFalse((self.rootfs / "extlinux/Image").exists())
 
     def test_config_sync_runs_even_when_generated_files_exist(self):
+        autoconf = self.kernel / "include/generated/autoconf.h"
+        auto_conf = self.kernel / "include/config/auto.conf"
+        os.utime(autoconf, (1_000_000_000, 1_000_000_000))
+        os.utime(auto_conf, (1_000_000_001, 1_000_000_001))
         completed = self.run_install()
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
         calls = self.make_calls()
@@ -291,6 +295,9 @@ class KernelInstallTests(unittest.TestCase):
         self.assertLess(syncs[0], builds[0], calls)
         manifest = self.manifest.read_text(encoding="utf-8")
         self.assertIn("# kernel_config_sync_changed=no", manifest)
+        self.assertIn("# kernel_config_mtime_preserved=yes", manifest)
+        self.assertEqual(autoconf.stat().st_mtime, 1_000_000_000)
+        self.assertEqual(auto_conf.stat().st_mtime, 1_000_000_001)
 
     def test_existing_generated_config_is_removed_before_sync(self):
         completed = self.run_install({"REQUIRE_GENERATED_MISSING": "1"})
@@ -316,6 +323,7 @@ class KernelInstallTests(unittest.TestCase):
         self.assertNotIn("CONFIG_TAMPERED", manifest)
         self.assertIn("# kernel_config_sync=generated", manifest)
         self.assertIn("# kernel_config_sync_changed=yes", manifest)
+        self.assertIn("# kernel_config_mtime_preserved=no", manifest)
         self.assertIn(
             f"# kernel_autoconf_before_sha256={autoconf_before}", manifest)
         self.assertIn(

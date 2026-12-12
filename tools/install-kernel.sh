@@ -95,11 +95,18 @@ MAKE_COMMON=(
 config_before_hash="$(sha256sum "$KERNEL_DIR/.config" | awk '{print $1}')"
 autoconf_before_hash=missing
 auto_conf_before_hash=missing
+autoconf_snapshot=""
+auto_conf_snapshot=""
+mkdir -p "$AUTOGEN_DIR/kconfig-before"
 if [ -s "$KCONFIG_AUTOCONF" ]; then
 	autoconf_before_hash="$(sha256sum "$KCONFIG_AUTOCONF" | awk '{print $1}')"
+	autoconf_snapshot="$AUTOGEN_DIR/kconfig-before/autoconf.h"
+	cp -a -- "$KCONFIG_AUTOCONF" "$autoconf_snapshot"
 fi
 if [ -s "$KCONFIG_AUTO_CONF" ]; then
 	auto_conf_before_hash="$(sha256sum "$KCONFIG_AUTO_CONF" | awk '{print $1}')"
+	auto_conf_snapshot="$AUTOGEN_DIR/kconfig-before/auto.conf"
+	cp -a -- "$KCONFIG_AUTO_CONF" "$auto_conf_snapshot"
 fi
 echo "=== kernel config sync (forcing generated config rebuild) ==="
 rm -f -- "$KCONFIG_AUTOCONF" "$KCONFIG_AUTO_CONF" \
@@ -118,6 +125,15 @@ if [ "$config_before_hash" != "$config_hash" ] || \
 	[ "$autoconf_before_hash" != "$autoconf_hash" ] || \
 	[ "$auto_conf_before_hash" != "$auto_conf_hash" ]; then
 	config_sync_changed=yes
+fi
+config_mtime_preserved=no
+if [ "$config_sync_changed" = no ] && \
+	[ -n "$autoconf_snapshot" ] && [ -n "$auto_conf_snapshot" ] && \
+	cmp -s -- "$autoconf_snapshot" "$KCONFIG_AUTOCONF" && \
+	cmp -s -- "$auto_conf_snapshot" "$KCONFIG_AUTO_CONF"; then
+	touch -r "$autoconf_snapshot" "$KCONFIG_AUTOCONF"
+	touch -r "$auto_conf_snapshot" "$KCONFIG_AUTO_CONF"
+	config_mtime_preserved=yes
 fi
 
 echo "=== kernel build: Image dtbs modules ==="
@@ -293,6 +309,7 @@ manifest_tmp="$MANIFEST.new"
 	printf '# kernel_auto_conf_sha256=%s\n' "$auto_conf_hash"
 	printf '# kernel_config_sync=%s\n' "$config_sync"
 	printf '# kernel_config_sync_changed=%s\n' "$config_sync_changed"
+	printf '# kernel_config_mtime_preserved=%s\n' "$config_mtime_preserved"
 	printf '# kernel_config_before_sha256=%s\n' "$config_before_hash"
 	printf '# kernel_autoconf_before_sha256=%s\n' "$autoconf_before_hash"
 	printf '# kernel_auto_conf_before_sha256=%s\n' "$auto_conf_before_hash"
