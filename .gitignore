@@ -8,5 +8,7 @@
 /boot-seed-32M.img
 /archive-*/
 /reports/
+/build/
+/debian-trixie-a7s-current.sha256
 __pycache__/
 *.pyc

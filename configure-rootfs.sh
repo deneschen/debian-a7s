@@ -1,14 +1,15 @@
 #!/bin/bash
 set -euo pipefail
-WORKDIR=/home/denes/Allwinner/A7S/debian-a7s
+WORKDIR="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+A7S_ROOT="${A7S_ROOT:-$(cd "$WORKDIR/.." && pwd)}"
 R="$WORKDIR/rootfs"
-K=/home/denes/Allwinner/A7S/linux-5.15.147-a7s
-BOOT0=/home/denes/Allwinner/A7S/boot0-A7S/build/boot0_sdcard_sun60iw2p1.bin
-FIP=/home/denes/Allwinner/A7S/boot0-A7S/build/fip.bin
+K="${A7S_KERNEL_DIR:-$A7S_ROOT/linux-5.15.147-a7s}"
 OVERLAY="$WORKDIR/overlay"
 DPKG_METADATA="$WORKDIR/tools/sync-dpkg-metadata.py"
 AIC_FW="$WORKDIR/firmware/aic8800D80"
 MODREL=5.15.147-21-a733
+KERNEL_LOCALVERSION=-21-a733
+KERNEL_MANIFEST="$WORKDIR/build/kernel-inputs.sha256"
 
 ROOT_HASH='$6$Kv67mXwYXUa9jrBM$HtmmwOZY8JocqTY0N5xuWENEPFA8kXHbItPovt7mgTDuD5vMIPCUr3IBOpEPecTMffgaadIteVw9Kq49BvRFG/'
 DEB_HASH='$6$cBG6tKuyfJA0U/pV$tc2jRdA34QvFrryN7lt5VVW1GxMI08ZSdn1Tpcr8.EdaDS.5RSa5lJtvtbrhqqbCbLlkZX.EQxTYZRnbjVkD6/'
@@ -88,10 +89,12 @@ chmod 640 "$R/etc/gshadow"
 
 mkdir -p "$R/home/debian"
 cp -a "$OVERLAY/etc/." "$R/etc/"
-mkdir -p "$R/extlinux"
+install -d "$R/extlinux"
 cp -a "$OVERLAY/extlinux/extlinux.conf" "$R/extlinux/extlinux.conf"
-cp -a "$K/arch/arm64/boot/Image" "$R/extlinux/Image"
-cp -a "$K/arch/arm64/boot/dts/allwinner/sun60i-a733-cubie-a7s.dtb" "$R/extlinux/sunxi.dtb"
+echo "=== kernel artifacts ==="
+bash "$WORKDIR/tools/install-kernel.sh" \
+  --kernel "$K" --rootfs "$R" --manifest "$KERNEL_MANIFEST" \
+  --release "$MODREL" --localversion "$KERNEL_LOCALVERSION"
 
 # The A7S onboard combo device enumerates as AIC8800D80 USB (A69C:8D80).
 # The BSP USB loader uses /lib/firmware/aic8800D80/ and then the running
@@ -520,15 +523,10 @@ if [ ! -e "$R/usr/sbin/nologin" ]; then
   chmod 755 "$R/usr/sbin/nologin"
 fi
 
-# install kernel modules
-echo "=== modules_install ==="
+# install-kernel.sh built and installed the modules tree above.  Only the
+# standalone GPU module remains.
 MODDIR="$R/lib/modules/$MODREL"
-rm -rf "$MODDIR"
-make -C "$K" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc \
-  BSP_TOP=bsp/ LOCALVERSION=-21-a733 KERNELRELEASE=5.15.147-21-a733 \
-  INSTALL_MOD_PATH="$R" modules_install
-# drop build/source symlinks (point at host)
-rm -f "$MODDIR/build" "$MODDIR/source"
+test -d "$MODDIR"
 
 # GPU kernel module (IMG PowerVR BXM, DDK 24.2@6603887).  The DDK is a
 # standalone build tree under bsp/modules/gpu, not an obj-m Kbuild target, so
