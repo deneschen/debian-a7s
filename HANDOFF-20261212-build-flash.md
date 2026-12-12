@@ -7,6 +7,7 @@
 - 起点：`3af3f1c`
 - 原提交：`1b96b2b` 构建输入；`f025d80` 宿主烧写候选；`e503812` 初版交接。
 - 整改提交：`2b1162a` F1/F2/F8；`6cbf588` F3/F4；`b66e8e4` F5/F6 与 BSP 生成头；`7668063` 内核生成配置预检。
+- 二轮整改提交：`3e96260` 失败测试；`87c4201` 回滚与配置同步；`0e98adb` 配置快照；`f31265c` GPU 清单；`cacb2e7` 清单测试；`13f8183` 强制重建生成配置。
 - 原 `debian-a7s` 工作区未提交 diff SHA-256：`1873267e93d0f869a67662d79f144757c781ff05a3a018ae814170198d8dc177`，与开工前一致。
 - `Share/flash.sh` 未修改，SHA-256 仍为 `be3dfc01f7445a79d3bb5c125a14f85c984bc8519750f66619fb14e266cfe04e`。
 
@@ -29,8 +30,10 @@
 - 替换前把旧 Image、旧 DTB、旧模块树和旧 manifest 放入备份目录。`modules_install` 失败、模块树改名失败或 Image 改名失败时，旧状态完整恢复。
 - `tools/install-kernel.sh` 用受控模板 `tools/kernel/sunxi-autogen.h` 生成临时 include 头，通过 `KCFLAGS=-I<临时目录>` 编译。内核树已有不同头文件时直接失败，不静默复用未知旧文件。
 - 内核 manifest 记录 autogen 模板路径、模板哈希、生成头哈希和已有头状态。
-- 缺少 `include/generated/autoconf.h` 或 `include/config/auto.conf` 时，安装器先运行 `olddefconfig`。生成后仍缺失、或构建期间 `.config`/autoconf/auto.conf 变化，均直接失败。
-- 内核 manifest 记录 `.config`、`autoconf.h`、`auto.conf` 哈希和配置同步状态。
+- 每次构建前先删除 `autoconf.h`、`auto.conf` 和 `auto.conf.cmd`，再运行 `olddefconfig`。真实内核实验证明：只运行 `olddefconfig` 不会重算时间戳上“已最新”的陈旧头文件。
+- 生成后仍缺失、或构建期间 `.config`/autoconf/auto.conf 变化，均直接失败。
+- 内核 manifest 记录配置同步前后的 `.config`、`autoconf.h`、`auto.conf` 哈希，以及 `kernel_config_sync_changed=yes|no`。
+- 回滚逐项检查 Image、DTB、模块树和 manifest 的恢复结果。任一恢复失败时保留整个事务目录，输出旧模块树备份路径和恢复命令，并返回非零。
 
 ## 宿主烧写候选
 
@@ -41,6 +44,8 @@
 - 布局：boot0 LBA 256、FIP 备份 LBA 24576、FIP 主份 LBA 32800、rootfs LBA 65536。
 - 全盘尾块写入同时设置输入 `skip` 和输出 `seek`。4 MiB + 512 B、5 MiB 和 4 MiB + 1536 B 真实 `dd` 测试通过，写入范围外哨兵保持不变。
 - 写 boot0/FIP 前先检查 `extlinux.conf`，并挂载 extlinux 分区、检查目录、写删探针、卸载。缺配置、挂载失败、目录缺失、不可写或卸载失败都在组件写入前退出。
+- 预检时把 `extlinux.conf` 固定为只读快照，记录大小和 SHA-256。direct-I/O 探针后、首次组件写入前复核快照和源配置；源配置删除、改写或快照变化时零写入退出。
+- 发布阶段只接受已核验快照。组件写入开始后源配置再变化，不影响已固定的发布内容。快照由 `EXIT` trap 清理。
 - 写入前对目标做 512 B 和 4 MiB direct-I/O 探针。不支持 O_DIRECT 时返回明确的 `direct I/O unsupported`，不回退缓存读。
 - 组件写入后按精确块数 direct-I/O 回读；短读、哈希不一致和字节不一致均失败。full-image 写入和回读使用同一 tail 偏移语义。
 - 发布 `extlinux.conf` 仍在所有组件回读通过后执行；同目录临时文件、原子改名、复核内容。
@@ -52,8 +57,8 @@ cd /home/denes/Allwinner/A7S/debian-a7s-build-flash
 PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test-*.py
 ```
 
-- tmpfs：244 passed、1165 subtests passed。
-- ext4 `TMPDIR`：238 passed、6 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
+- tmpfs：258 passed、1165 subtests passed。
+- ext4 `TMPDIR`：251 passed、7 skipped、1162 subtests passed。跳过项都是目标文件系统不支持 512 B O_DIRECT 的成功路径；显式不支持错误路径仍通过。
 - 专项：
   - `pytest -q tests/test-host-flash.py`
   - `pytest -q tests/test-build-inputs.py`
@@ -84,7 +89,8 @@ JOBS=16 bash build-image.sh
 - `e2fsck -fn`、`build/outputs.sha256`、`build/kernel-inputs.sha256`、`build/boot-inputs.sha256` 全部通过。
 - 镜像 boot0、FIP 主份、FIP 备份、rootfs 起始偏移的 `cmp` 全部通过。
 - 种子 SHA-256 `915d1b42e1bf0eb712a6656da0932f9341c9e59c78cf3f990226f1fd96cf77a7`。新 boot0/FIP 会覆盖种子中的对应区域；镜像前缀与种子的差异全部位于 boot0/FIP 范围，范围外差异为 0。
-- 内核清单覆盖 903 个树内 `.ko.xz`。`extra/pvrsrvkm.ko` 由 `configure-rootfs.sh` 在外置 GPU 构建后安装，不在内核清单内；本轮其哈希 `4163a0d202911563b35b8282ffd1ba1803ee0791c49965ceaccbcff50f585e96` 与本次构建产物一致。该项仍属清单覆盖边界。
+- 内核清单覆盖 903 个树内 `.ko.xz`。`tools/write-gpu-manifest.sh` 另行生成 `build/gpu-module.sha256`，覆盖外置 GPU 构建产物和入镜的 `extra/pvrsrvkm.ko`，并校验两文件字节一致与 `vermagic`。
+- `build-image.sh` 要求 GPU 清单存在、含哈希行，并把其文件项和来源注释并入 `build/all-inputs.sha256` 与 `build/provenance.txt`。GPU 源或入镜模块在组盘前变化会失败。
 
 ## 风险与限制
 
@@ -93,6 +99,8 @@ JOBS=16 bash build-image.sh
 - 真实完整构建会重建 boot0/FIP 和内核，耗时较长，并依赖完整交叉编译环境。
 - 部分 USB 读卡器不支持 O_DIRECT。候选按要求直接失败，不退回缓存读。
 - 多文件替换只能通过命令失败回滚，不能抵抗替换过程中的断电。需要断电原子性时应改为单文件 A/B 方案。
+- 启动配置“首次写前复核”与随后第一条写命令之间仍有不可消除的 TOCTOU 窗口；没有跨文件原子锁。快照保证复核后发布内容不再受源文件影响。
+- 强制重建生成配置会删除内核树内的生成文件，再运行 `olddefconfig`。若 `.config` 有未知或冲突项，内核会按 Kconfig 规则改写 `.config`；manifest 记录改写前后哈希。
 - `tests/test-rootfs-image-metadata.sh` 与 `tests/test-rootfs-package-db.sh` 需要真实 rootfs；普通主机测试不构造完整 rootfs。
 
 ## 独立复验
@@ -103,3 +111,4 @@ JOBS=16 bash build-image.sh
 4. 只有存在真实 boot 清单时：`A7S_ROOT=.. bash tools/build-boot-chain.sh --skip-build --boot0-dir ../boot0-A7S --manifest build/boot-inputs.sha256`
 5. `bash tools/host/flash.sh --dry-run /tmp/a7s-dry-target ../Share/debian-trixie-a7s.img`
 6. 板端测试前只使用明确空闲的 SD 卡，并先运行候选 `--dry-run`。
+7. `git -C /home/denes/Allwinner/A7S/debian-a7s-build-flash show --stat 13f8183`
