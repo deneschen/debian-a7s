@@ -203,6 +203,11 @@ ln -sfn /usr/lib/systemd/system/a7s-health-history.timer \
 # Closed-loop board acceptance check (see tools/a7s-verify.sh).
 install -m 755 "$WORKDIR/tools/a7s-verify.sh" "$R/usr/local/bin/a7s-verify"
 
+# PWM fan control (see tools/system/a7s-fan and README-fan.md).  The tool
+# uses the pwm-fan hwmon attributes pwm1 (manual duty cycle) and
+# pwm1_enable (2 = thermal governor), which need the patched pwm-fan driver.
+install -m 755 "$WORKDIR/tools/system/a7s-fan" "$R/usr/local/sbin/"
+
 # Hand the DRAM training result of this boot back to boot0 (see
 # boot0-A7S/src/dram_cache_a733.c).  The record lives in two raw sectors
 # outside the root partition, so it survives a root filesystem reflash and
@@ -323,6 +328,7 @@ install -d "$R/usr/share/doc/a7s-experience"
 install -m 644 "$WORKDIR/tools/system/README-firstboot.md" \
   "$WORKDIR/tools/system/README-flash.md" \
   "$WORKDIR/tools/system/README-health-backup.md" \
+  "$WORKDIR/tools/system/README-fan.md" \
   "$WORKDIR/tools/gpu/README-native.md" "$WORKDIR/tools/gpu/README-kmscube.md" \
   "$R/usr/share/doc/a7s-experience/"
 rm -rf "$GPU_TEST_BUILD"

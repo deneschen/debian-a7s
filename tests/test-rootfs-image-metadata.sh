@@ -133,6 +133,7 @@ check_path /etc/systemd/system/multi-user.target.wants/a7s-boot-splash.service
 check_path /etc/systemd/system/timers.target.wants/a7s-health-history.timer
 check_path /usr/share/doc/a7s-experience/README-flash.md
 check_path /usr/share/doc/a7s-experience/README-health-backup.md
+check_path /usr/share/doc/a7s-experience/README-fan.md
 check_metadata /usr/bin/aplay 0755 0 0
 check_metadata /usr/bin/lsusb 0755 0 0
 check_metadata /usr/bin/lspci 0755 0 0
@@ -141,6 +142,7 @@ check_metadata /usr/local/bin/a7s-expand-rootfs 0755 0 0
 check_metadata /usr/local/sbin/a7s-firstboot 0755 0 0
 check_metadata /usr/lib/systemd/system/a7s-firstboot.service 0644 0 0
 check_path /etc/systemd/system/multi-user.target.wants/a7s-firstboot.service
+check_metadata /usr/local/sbin/a7s-fan 0755 0 0
 check_metadata /usr/local/sbin/a7s-dram-cache 0755 0 0
 check_metadata /usr/lib/systemd/system/a7s-dram-cache.service 0644 0 0
 check_path /etc/systemd/system/multi-user.target.wants/a7s-dram-cache.service
