@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Control the Cubie A7S PWM fan.
+
+Header J7 is a 3-pin fan connector: pin 1 GND, pin 2 PJ27 (PWM1 channel 9
+through R81, 1 kOhm), pin 3 VCC5V0_SYS.  The kernel exposes it as the
+"pwmfan" hwmon device and as the "pwm-fan" thermal cooling device.
+
+The hwmon attribute pwm1_enable selects who sets the duty cycle:
+  2  auto    the thermal governor follows the fan curve in the device tree
+  1  manual  the value written to pwm1 holds until auto is selected again
+  0  full    no speed control, full speed
+Writing pwm1 switches the fan to manual.  Every boot starts in auto.  The
+kernel throttles the CPUs at the passive trip point (75 degC) and powers off
+at the critical trip point (110 degC) in every mode.
+"""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+
+SYSFS = Path(os.environ.get("A7S_FAN_SYSFS", "/sys"))
+# Refuse a manual duty cycle at or above the CPU passive trip point.
+GUARD_MC = int(os.environ.get("A7S_FAN_GUARD_MC", "75000"))
+CPU_ZONE_TYPES = ("cpul_thermal_zone", "cpub_thermal_zone")
+FAN_HWMON_NAME = "pwmfan"
+FAN_COOLING_TYPE = "pwm-fan"
+PWM_MAX = 255
+MODES = {0: "full", 1: "manual", 2: "auto"}
+MODE_AUTO = 2
+
+
+class FanError(Exception):
+    """A refusal or a failed sysfs operation that the caller must see."""
+
+
+def read_text(path):
+    return Path(path).read_text().strip()
+
+
+def read_int(path):
+    try:
+        return int(read_text(path))
+    except (OSError, ValueError):
+        return None
+
+
+def sysfs_write(path, value):
+    try:
+        with open(path, "w") as handle:
+            handle.write("%s\n" % value)
+    except OSError as error:
+        raise FanError("cannot write %s: %s" % (path, error)) from error
+
+
+def require_root():
+    if os.geteuid() != 0:
+        raise FanError("root is required (sudo a7s-fan ...)")
+
+
+def thermal_zones():
+    """[(zone directory, zone type)] for the CPU thermal zones."""
+    zones = []
+    for zone in sorted((SYSFS / "class/thermal").glob("thermal_zone*")):
+        try:
+            kind = read_text(zone / "type")
+        except OSError:
+            continue
+        if kind in CPU_ZONE_TYPES:
+            zones.append((zone, kind))
+    return zones
+
+
+def cpu_temperatures():
+    """[(zone type, milli-degrees Celsius)] for the CPU thermal zones."""
+    temps = []
+    for zone, kind in thermal_zones():
+        temp = read_int(zone / "temp")
+        if temp is not None:
+            temps.append((kind, temp))
+    return temps
+
+
+def hottest_cpu():
+    temps = [temp for _, temp in cpu_temperatures()]
+    return max(temps) if temps else None
+
+
+def fan_trips():
+    """[(temperature, hysteresis)] in milli-degrees of the active trips of the
+    first CPU zone, sorted by temperature."""
+    for zone, _ in thermal_zones():
+        trips = []
+        for kind_file in zone.glob("trip_point_*_type"):
+            try:
+                if read_text(kind_file) != "active":
+                    continue
+            except OSError:
+                continue
+            base = str(kind_file)[:-len("_type")]
+            temp = read_int(base + "_temp")
+            if temp is not None:
+                trips.append((temp, read_int(base + "_hyst") or 0))
+        return sorted(trips)
+    return []
+
+
+def fan_hwmon():
+    for hwmon in sorted((SYSFS / "class/hwmon").glob("hwmon*")):
+        try:
+            if read_text(hwmon / "name") == FAN_HWMON_NAME:
+                return hwmon
+        except OSError:
+            continue
+    raise FanError("hwmon device %r not found (is pwm_fan loaded?)" % FAN_HWMON_NAME)
+
+
+def require_enable(hwmon):
+    if not (hwmon / "pwm1_enable").exists():
+        raise FanError("%s/pwm1_enable is missing; this kernel predates the "
+                       "manual/auto fan modes" % hwmon)
+
+
+def fan_cooling_device():
+    for cooling in sorted((SYSFS / "class/thermal").glob("cooling_device*")):
+        try:
+            if read_text(cooling / "type") == FAN_COOLING_TYPE:
+                return cooling
+        except OSError:
+            continue
+    return None
+
+
+def status_lines():
+    hwmon = fan_hwmon()
+    if (hwmon / "pwm1_enable").exists():
+        mode = read_int(hwmon / "pwm1_enable")
+        lines = ["mode: %s" % MODES.get(mode, "unknown (%s)" % mode)]
+    else:
+        lines = ["mode: n/a (kernel has no pwm1_enable)"]
+    pwm = read_int(hwmon / "pwm1")
+    lines.append("pwm: %s" % ("n/a" if pwm is None else pwm))
+    cooling = fan_cooling_device()
+    if cooling:
+        lines.append("cooling_state: %s/%s" % (read_int(cooling / "cur_state"),
+                                               read_int(cooling / "max_state")))
+    trips = fan_trips()
+    if trips:
+        lines.append("fan_trips: %s" % " ".join(
+            "%.0fC(-%.0f)" % (temp / 1000, hyst / 1000) for temp, hyst in trips))
+    for kind, temp in cpu_temperatures():
+        lines.append("%s: %.1f C" % (kind, temp / 1000))
+    return lines
+
+
+def cmd_status(args):
+    print("\n".join(status_lines()))
+
+
+def cmd_set(args):
+    require_root()
+    if not 0 <= args.pwm <= PWM_MAX:
+        raise FanError("PWM value must be 0..%d" % PWM_MAX)
+    hottest = hottest_cpu()
+    if not args.force and hottest is not None and hottest >= GUARD_MC:
+        raise FanError("CPU is at %.1f C (guard %.1f C); refusing a manual duty cycle, "
+                       "use --force" % (hottest / 1000, GUARD_MC / 1000))
+    hwmon = fan_hwmon()
+    require_enable(hwmon)
+    sysfs_write(hwmon / "pwm1", args.pwm)
+    applied = (read_int(hwmon / "pwm1_enable"), read_int(hwmon / "pwm1"))
+    if applied != (1, args.pwm):
+        raise FanError("readback (pwm1_enable, pwm1) %s does not match the request %s"
+                       % (applied, (1, args.pwm)))
+    print("\n".join(status_lines()))
+
+
+def cmd_auto(args):
+    require_root()
+    hwmon = fan_hwmon()
+    require_enable(hwmon)
+    sysfs_write(hwmon / "pwm1_enable", MODE_AUTO)
+    mode = read_int(hwmon / "pwm1_enable")
+    if mode != MODE_AUTO:
+        raise FanError("readback pwm1_enable %s does not match the request %d"
+                       % (mode, MODE_AUTO))
+    print("\n".join(status_lines()))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Control the Cubie A7S PWM fan.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status", help="show mode, PWM value and CPU temperatures")
+    setter = commands.add_parser("set", help="manual mode: hold a fixed PWM value")
+    setter.add_argument("pwm", type=int, help="0 (stop) .. %d (full speed)" % PWM_MAX)
+    setter.add_argument("--force", action="store_true",
+                        help="set the value even when the CPU is at or above the guard")
+    commands.add_parser("auto", help="give the fan back to the thermal governor")
+    args = parser.parse_args(argv)
+    handlers = {"status": cmd_status, "set": cmd_set, "auto": cmd_auto}
+    try:
+        handlers[args.command](args)
+    except FanError as error:
+        print("a7s-fan: %s" % error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
