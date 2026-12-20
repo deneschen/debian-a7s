@@ -299,8 +299,27 @@ ln -sfn /opt/a7s-gpu/bin/kmscube "$R/usr/local/bin/kmscube"
 install -m 644 "$WORKDIR/tools/gpu/dist/kmscube-COPYING" \
   "$WORKDIR/tools/gpu/dist/kmscube-manifest.json" "$R/usr/share/doc/a7s-gpu/"
 printf '%s\n' pvrsrvkm >"$R/etc/modules-load.d/a7s-gpu.conf"
+# Vulkan and OpenCL: the runtime ships one IMG ICD per API.  Register both
+# with the system loaders (libvulkan1, ocl-icd-libopencl1).  The Vulkan
+# loader skips an ICD JSON that has no api_version field.
+install -d "$R/usr/share/vulkan/icd.d" "$R/etc/OpenCL/vendors"
+cat >"$R/usr/share/vulkan/icd.d/img-bxm.json" <<'EOF'
+{
+    "file_format_version": "1.0.0",
+    "ICD": {
+        "library_path": "/opt/a7s-gpu/lib/libVK_IMG.so.1",
+        "api_version": "1.3.0"
+    }
+}
+EOF
+echo /opt/a7s-gpu/lib/libPVROCL.so.1 >"$R/etc/OpenCL/vendors/pvr.icd"
+# The umask may give group write; keep the loader configs world-readable only.
+chmod 0644 "$R/usr/share/vulkan/icd.d/img-bxm.json" \
+  "$R/etc/OpenCL/vendors/pvr.icd"
 test -s "$R/opt/a7s-gpu/dri/pvr_dri.so"
 test -e "$R/opt/a7s-gpu/lib/libEGL.so.1"
+test -e "$R/opt/a7s-gpu/lib/libVK_IMG.so.1"
+test -e "$R/opt/a7s-gpu/lib/libPVROCL.so.1"
 test -s "$R/lib/firmware/rgx.fw.36.56.104.183"
 test -s "$R/lib/firmware/rgx.sh.36.56.104.183"
 # The vendor EGL library links against DRM/XCB/X11; these packages must be
@@ -308,9 +327,10 @@ test -s "$R/lib/firmware/rgx.sh.36.56.104.183"
 #   bash fetch-debs.sh
 #   bash install-debs-into-rootfs.sh libdrm2 libx11-6 libx11-xcb1 libxcb1 \
 #     libxcb-dri2-0 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 \
-#     libxcb-sync1 libxcb-xfixes0 libxshmfence1
+#     libxcb-sync1 libxcb-xfixes0 libxshmfence1 \
+#     libvulkan1 vulkan-tools clinfo ocl-icd-libopencl1
 for soname in libdrm.so.2 libxcb.so.1 libX11.so.6 libX11-xcb.so.1 \
-  libxshmfence.so.1; do
+  libxshmfence.so.1 libvulkan.so.1 libOpenCL.so.1; do
   test -e "$R/usr/lib/aarch64-linux-gnu/$soname" || {
     echo "missing GPU runtime dependency: $soname (see comment above)" >&2
     exit 1

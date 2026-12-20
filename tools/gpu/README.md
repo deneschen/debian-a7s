@@ -55,6 +55,20 @@ through `/dev/dri/card0`, and the final kernel passes the PowerVR
 native-smoke test. Vulkan, OpenCL and a desktop compositor remain
 unvalidated, as does a cold first boot of the complete 2026-10-15 image.
 
+Vulkan/OpenCL update (2026-12-19): the runtime already ships one IMG ICD
+per API (`libVK_IMG.so.1`, `libPVROCL.so.1`). Registering them with the
+system loaders (`libvulkan1`, `ocl-icd-libopencl1`) makes both work as a
+normal user on the 2026-12-19 image:
+
+- `/usr/share/vulkan/icd.d/img-bxm.json` points at
+  `/opt/a7s-gpu/lib/libVK_IMG.so.1` with `api_version` `1.3.0` (the
+  loader skips an ICD JSON without that field).
+- `/etc/OpenCL/vendors/pvr.icd` contains `/opt/a7s-gpu/lib/libPVROCL.so.1`.
+- `vulkaninfo` exits 0 and reports `PowerVR B-Series BXM-4-64 MC1`,
+  API 1.3.277, driver 24.2@6603887. `clinfo` reports one platform
+  `PowerVR`, OpenCL 3.0 EMBEDDED_PROFILE. A 1024-element float vector-add
+  kernel builds and returns the expected sums.
+
 ## Build The Module
 
 Run from the host with the prepared, matching kernel build tree:
@@ -153,8 +167,8 @@ cat /sys/class/devfreq/1800000.gpu/cur_freq
 Require Driver/Firmware Status OK, no server errors or HWR increase,
 growing GPU IRQ counts and no new PVR/MMU/storage errors in dmesg.
 This GLES2 functional test does not certify all GLES 3.2 features,
-Vulkan, OpenCL, desktop acceleration, HDMI presentation or long-duration
-high-load stability.
+Vulkan/OpenCL feature coverage, desktop acceleration, HDMI presentation
+or long-duration high-load stability.
 
 ## Rollback And Image Integration
 
@@ -178,6 +192,9 @@ every image build:
   symlink.
 - `/etc/modules-load.d/a7s-gpu.conf` autoloads `pvrsrvkm`, and the
   `debian` user is added to the `video` and `render` groups.
+- The Vulkan/OpenCL ICD files are written to `/usr/share/vulkan/icd.d/`
+  and `/etc/OpenCL/vendors/`; `libvulkan1`, `vulkan-tools`, `clinfo` and
+  `ocl-icd-libopencl1` are in `debian-a7s/fetch-debs.sh`.
 - The EGL/XCB/DRM dependency packages are listed in
   `debian-a7s/fetch-debs.sh` and must be extracted into the rootfs with
   `install-debs-into-rootfs.sh`; the build fails with a clear message if

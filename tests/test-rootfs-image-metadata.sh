@@ -117,6 +117,25 @@ check_metadata /opt/a7s-gpu/bin/kmscube 0755 0 0
 check_path /usr/local/bin/kmscube
 check_path /usr/share/doc/a7s-gpu/kmscube-COPYING
 check_path /usr/share/doc/a7s-gpu/kmscube-manifest.json
+check_path /opt/a7s-gpu/lib/libVK_IMG.so.1
+check_path /opt/a7s-gpu/lib/libPVROCL.so.1
+check_metadata /usr/share/vulkan/icd.d/img-bxm.json 0644 0 0
+check_metadata /etc/OpenCL/vendors/pvr.icd 0644 0 0
+check_path /usr/lib/aarch64-linux-gnu/libvulkan.so.1
+check_path /usr/lib/aarch64-linux-gnu/libOpenCL.so.1
+check_metadata /usr/bin/vulkaninfo 0755 0 0
+check_metadata /usr/bin/clinfo 0755 0 0
+vulkan_icd=$(debugfs -R "cat /usr/share/vulkan/icd.d/img-bxm.json" "$IMAGE" 2>/dev/null)
+if ! grep -Fq '"/opt/a7s-gpu/lib/libVK_IMG.so.1"' <<<"$vulkan_icd" ||
+   ! grep -Fq '"api_version"' <<<"$vulkan_icd"; then
+	echo "Vulkan ICD json missing library_path or api_version" >&2
+	exit 1
+fi
+if [[ "$(debugfs -R "cat /etc/OpenCL/vendors/pvr.icd" "$IMAGE" 2>/dev/null)" != \
+	"/opt/a7s-gpu/lib/libPVROCL.so.1" ]]; then
+	echo "OpenCL ICD vendor file must point at libPVROCL.so.1" >&2
+	exit 1
+fi
 check_metadata /usr/local/bin/a7s-health 0755 0 0
 check_metadata /usr/local/bin/a7s-verify 0755 0 0
 check_metadata /usr/local/sbin/a7s-flash 0755 0 0

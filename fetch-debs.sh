@@ -62,6 +62,8 @@ PKGS=(
   libdrm2 libx11-6 libx11-xcb1 libxcb1
   libxcb-dri2-0 libxcb-dri3-0 libxcb-present0 libxcb-randr0
   libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxshmfence1
+  # Vulkan/OpenCL API loaders and probes for the PowerVR runtime ICDs.
+  libvulkan1 vulkan-tools clinfo ocl-icd-libopencl1
   # Board diagnostics: audio playback/mixer, USB/PCIe inventory, Ethernet link.
   alsa-utils usbutils pciutils ethtool
 )
