@@ -1038,36 +1038,60 @@ static void read_output_signature(struct output_snapshot *out)
 	out->signature = hash;
 }
 
-static int query_output(int fd, struct output_snapshot *out)
+static int query_output(int fd, struct output_snapshot *out, bool probe)
 {
 	struct drm_mode_card_res res = {0};
-	uint32_t connectors[64], crtcs[32];
+	uint32_t fbs[64], connectors[64], crtcs[32], encoders[64];
 	unsigned int i;
 
 	memset(out, 0, sizeof(*out));
+	/* Supply every output array with its capacity: the kernel copies an id
+	 * whenever the capacity is nonzero and rejects a NULL destination with
+	 * EFAULT (encoder ids in particular). */
+	res.fb_id_ptr = (uintptr_t)fbs;
+	res.crtc_id_ptr = (uintptr_t)crtcs;
+	res.connector_id_ptr = (uintptr_t)connectors;
+	res.encoder_id_ptr = (uintptr_t)encoders;
+	res.count_fbs = 64;
+	res.count_crtcs = 32;
+	res.count_connectors = 64;
+	res.count_encoders = 64;
 	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0)
 		return -1;
-	if (res.count_connectors > 64 || res.count_crtcs > 32)
-		return -1;
-	res.connector_id_ptr = (uintptr_t)connectors;
-	res.crtc_id_ptr = (uintptr_t)crtcs;
-	if (drm_ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0 ||
-	    res.count_connectors > 64 || res.count_crtcs > 32)
+	if (res.count_fbs > 64 || res.count_connectors > 64 ||
+	    res.count_crtcs > 32 || res.count_encoders > 64)
 		return -1;
 	for (i = 0; i < res.count_connectors; i++) {
 		struct drm_mode_get_connector conn = {0};
 		struct drm_mode_modeinfo modes[256] = {0};
-		uint32_t encoders[64];
+		uint32_t encs[64];
+		uint32_t mode_count, encoder_count;
 		unsigned int j;
 
+		/* A zero mode count asks the DRM master to probe the connector.
+		 * Any other count reads the cached status without touching the
+		 * sink, so a non-probing poll stays side-effect free. */
 		conn.connector_id = connectors[i];
+		conn.count_modes = probe ? 0 : 1;
+		conn.modes_ptr = (uintptr_t)modes;
 		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
 		    conn.connection != DRM_MODE_CONNECTED || !conn.count_modes ||
 		    conn.count_modes > 256 || conn.count_encoders > 64 ||
 		    conn.connector_type == 18)
 			continue;
+		mode_count = conn.count_modes;
+		encoder_count = conn.count_encoders;
+		/* Fresh request: reuse only the counts, never the response fields
+		 * (count_props in the response would demand a NULL properties
+		 * buffer and fail with EFAULT). */
+		memset(&conn, 0, sizeof(conn));
+		conn.connector_id = connectors[i];
 		conn.modes_ptr = (uintptr_t)modes;
-		conn.encoders_ptr = (uintptr_t)encoders;
+		conn.count_modes = mode_count;
+		if (encoder_count) {
+			conn.encoders_ptr = (uintptr_t)encs;
+			conn.count_encoders = encoder_count;
+		}
 		if (drm_ioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &conn) < 0 ||
 		    !conn.count_modes || conn.count_modes > 256 || conn.count_encoders > 64)
 			continue;
@@ -1084,7 +1108,7 @@ static int query_output(int fd, struct output_snapshot *out)
 		for (j = 0; j < conn.count_encoders; j++) {
 			struct drm_mode_get_encoder enc = {0};
 			unsigned int k;
-			enc.encoder_id = encoders[j];
+			enc.encoder_id = encs[j];
 			if (drm_ioctl(fd, DRM_IOCTL_MODE_GETENCODER, &enc) < 0)
 				continue;
 			for (k = 0; k < res.count_crtcs; k++) {
@@ -1286,7 +1310,7 @@ static void update_display(struct display_monitor *monitor,
 	due = display_modeset_due(monitor, out, now);
 	if (due) {
 		struct output_snapshot verified;
-		if (query_output(fd, &verified) == 0 &&
+		if (query_output(fd, &verified, true) == 0 &&
 		    verified.signature == out->signature &&
 		    verified.connected && verified.mux_ready) {
 			monitor->attempts++;
@@ -1322,6 +1346,18 @@ static void update_display(struct display_monitor *monitor,
 	__sync_synchronize();
 	if (!finite)
 		drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
+}
+
+static int poll_output(int fd, struct output_snapshot *out, bool probe)
+{
+	if (!probe)
+		return query_output(fd, out, false);
+	if (drm_ioctl(fd, DRM_IOCTL_SET_MASTER, NULL) == 0) {
+		int ret = query_output(fd, out, true);
+		drm_ioctl(fd, DRM_IOCTL_DROP_MASTER, NULL);
+		return ret;
+	}
+	return query_output(fd, out, false);
 }
 
 static int run_watch(const char *mode)
@@ -1367,7 +1403,8 @@ static int run_watch(const char *mode)
 		}
 		if (now - last_output >= 0.5) {
 			last_output = now;
-			if (query_output(fd, &out) < 0)
+			if (poll_output(fd, &out,
+					monitor.state != DISPLAY_ACTIVE) < 0)
 				goto idle;
 			if (out.connected && !was_connected)
 				last_status = -10.0;

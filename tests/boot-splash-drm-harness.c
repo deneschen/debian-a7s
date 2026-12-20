@@ -25,6 +25,8 @@ static unsigned int creates;
 static unsigned int destroys;
 static uint32_t scanned;
 static uint32_t next_handle = 20;
+static unsigned int fake_fbs;
+static unsigned int probe_requests;
 static struct drm_mode_modeinfo fake_mode = {
 	.hdisplay = 640, .vdisplay = 480,
 	.htotal = 800, .vtotal = 525, .clock = 25175,
@@ -65,32 +67,82 @@ int fake_ioctl(int fd, unsigned long request, ...)
 		return 0;
 	if (request == DRM_IOCTL_MODE_GETRESOURCES) {
 		struct drm_mode_card_res *res = arg;
-		if (res->connector_id_ptr)
-			((uint32_t *)(uintptr_t)res->connector_id_ptr)[0] = 147;
-		if (res->crtc_id_ptr)
-		{
+		unsigned int i;
+		/* Mirror drm_mode_getresources: a nonzero capacity requests a
+		 * copy, and an unset destination fails with EFAULT. */
+		if (res->count_fbs) {
+			if (!res->fb_id_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
+			for (i = 0; i < fake_fbs && i < res->count_fbs; i++)
+				((uint32_t *)(uintptr_t)res->fb_id_ptr)[i] = 158 + i;
+		}
+		res->count_fbs = fake_fbs;
+		if (res->count_crtcs) {
+			if (!res->crtc_id_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
 			((uint32_t *)(uintptr_t)res->crtc_id_ptr)[0] = 100;
-			((uint32_t *)(uintptr_t)res->crtc_id_ptr)[1] = 200;
+			if (res->count_crtcs > 1)
+				((uint32_t *)(uintptr_t)res->crtc_id_ptr)[1] = 200;
+		}
+		res->count_crtcs = 2;
+		if (res->count_encoders) {
+			if (!res->encoder_id_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
+			((uint32_t *)(uintptr_t)res->encoder_id_ptr)[0] = 99;
+		}
+		res->count_encoders = 1;
+		if (res->count_connectors) {
+			if (!res->connector_id_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
+			((uint32_t *)(uintptr_t)res->connector_id_ptr)[0] = 147;
 		}
 		res->count_connectors = 1;
-		res->count_crtcs = 2;
 		return 0;
 	}
 	if (request == DRM_IOCTL_MODE_GETCONNECTOR) {
 		struct drm_mode_get_connector *conn = arg;
-		conn->connection = connected ? DRM_MODE_CONNECTED : 2;
-		conn->count_modes = 2;
+		unsigned int mode_count = connected ? 2 : 0;
+		/* Mirror drm_mode_getconnector: counts at entry are copy
+		 * capacities, and a nonzero count with a NULL destination
+		 * fails with EFAULT.  count_modes == 0 is a probe request. */
+		if (conn->count_encoders) {
+			if (!conn->encoders_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
+			((uint32_t *)(uintptr_t)conn->encoders_ptr)[0] = 99;
+		}
 		conn->count_encoders = 1;
-		conn->connector_type = 10;
-		if (conn->modes_ptr) {
-			struct drm_mode_modeinfo *modes = (void *)(uintptr_t)conn->modes_ptr;
+		if (conn->count_modes == 0)
+			probe_requests++;
+		if (conn->count_modes >= mode_count && mode_count) {
+			struct drm_mode_modeinfo *modes;
+			if (!conn->modes_ptr) {
+				errno = EFAULT;
+				return -1;
+			}
+			modes = (void *)(uintptr_t)conn->modes_ptr;
 			modes[0] = fake_mode;
 			modes[0].hdisplay = 1920;
 			modes[0].type = 0;
 			modes[1] = fake_mode;
 		}
-		if (conn->encoders_ptr)
-			((uint32_t *)(uintptr_t)conn->encoders_ptr)[0] = 99;
+		conn->connection = connected ? DRM_MODE_CONNECTED : 2;
+		conn->connector_type = 10;
+		conn->count_modes = mode_count;
+		if (conn->count_props && !conn->props_ptr) {
+			errno = EFAULT;
+			return -1;
+		}
+		conn->count_props = 5;
 		return 0;
 	}
 	if (request == DRM_IOCTL_MODE_GETENCODER) {
@@ -117,6 +169,7 @@ int fake_ioctl(int fd, unsigned long request, ...)
 	if (request == DRM_IOCTL_MODE_ADDFB) {
 		struct drm_mode_fb_cmd *fb = arg;
 		fb->fb_id = fb->handle + 100;
+		fake_fbs++;
 		return 0;
 	}
 	if (request == DRM_IOCTL_MODE_MAP_DUMB) {
@@ -142,6 +195,8 @@ int fake_ioctl(int fd, unsigned long request, ...)
 	if (request == DRM_IOCTL_MODE_RMFB) {
 		if (*(uint32_t *)arg == scanned)
 			scanned = 0;
+		if (fake_fbs)
+			fake_fbs--;
 		return 0;
 	}
 	if (request == DRM_IOCTL_MODE_DESTROY_DUMB) {
@@ -191,7 +246,7 @@ static void test_display_lifecycle(void)
 	unsigned int before;
 	uint8_t *saved;
 
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	assert(out.connected && out.crtc_id == 200);
 	assert(out.mode.hdisplay == 640);
 	update_display(&monitor, &buffer, 3, &out, &status, 0.0, PRESENT_WATCH);
@@ -224,7 +279,7 @@ static void test_display_lifecycle(void)
 
 	fake_mode.hdisplay = 800;
 	strcpy(fake_mode.name, "800x480");
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	update_display(&monitor, &buffer, 3, &out, &status, 7.0, PRESENT_WATCH);
 	assert(modesets == before);
 	update_display(&monitor, &buffer, 3, &out, &status, 8.5, PRESENT_WATCH);
@@ -244,7 +299,7 @@ static void test_bounded_retries(void)
 	unsigned int i;
 
 	fail_modeset = true;
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	update_display(&monitor, &buffer, 3, &out, &status, 0.0, PRESENT_WATCH);
 	for (i = 0; i < 15; i++)
 		update_display(&monitor, &buffer, 3, &out, &status,
@@ -252,12 +307,12 @@ static void test_bounded_retries(void)
 	assert(creates == count + 5);
 	assert(monitor.state == DISPLAY_FAILED);
 	connected = false;
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	update_display(&monitor, &buffer, 3, &out, &status, 60.0, PRESENT_WATCH);
 	assert(monitor.state == DISPLAY_DISCONNECTED && monitor.attempts == 0);
 	fail_modeset = false;
 	connected = true;
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	update_display(&monitor, &buffer, 3, &out, &status, 61.0, PRESENT_WATCH);
 	update_display(&monitor, &buffer, 3, &out, &status, 63.0, PRESENT_WATCH);
 	assert(monitor.state == DISPLAY_ACTIVE && buffer.framebuffer);
@@ -271,7 +326,7 @@ static void test_modeset_rollback(void)
 	struct system_status status = {.boot = BOOT_STARTED};
 	uint32_t previous;
 
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	assert(activate_display(&buffer, 3, &out, &status) == 0);
 	previous = buffer.framebuffer;
 	fail_enable_once = true;
@@ -297,7 +352,7 @@ static void test_lost_scanout_recovers(void)
 		.htotal = 800, .vtotal = 525, .clock = 25175,
 		.type = DRM_MODE_TYPE_PREFERRED, .name = "640x480"
 	};
-	assert(query_output(3, &out) == 0);
+	assert(query_output(3, &out, true) == 0);
 	update_display(&monitor, &buffer, 3, &out, &status, 0.0, PRESENT_WATCH);
 	update_display(&monitor, &buffer, 3, &out, &status, 2.0, PRESENT_WATCH);
 	assert(monitor.state == DISPLAY_ACTIVE && buffer.framebuffer);
@@ -317,6 +372,32 @@ static void test_lost_scanout_recovers(void)
 	destroy_display_buffer(&buffer);
 }
 
+static void test_probe_and_cached_poll(void)
+{
+	struct output_snapshot out;
+	unsigned int before;
+
+	connected = true;
+	foreign_master = false;
+	before = probe_requests;
+	assert(poll_output(3, &out, true) == 0);
+	assert(out.connected && out.crtc_id == 200);
+	assert(probe_requests == before + 1);
+	before = probe_requests;
+	assert(poll_output(3, &out, false) == 0);
+	assert(out.connected);
+	assert(probe_requests == before);
+	foreign_master = true;
+	assert(poll_output(3, &out, true) == 0);
+	assert(out.connected);
+	assert(probe_requests == before);
+	foreign_master = false;
+	connected = false;
+	assert(poll_output(3, &out, true) == 0);
+	assert(!out.connected);
+	connected = true;
+}
+
 int main(void)
 {
 	test_boot_states();
@@ -324,6 +405,7 @@ int main(void)
 	test_bounded_retries();
 	test_modeset_rollback();
 	test_lost_scanout_recovers();
+	test_probe_and_cached_poll();
 	puts("display lifecycle, ownership, status, retries and scan loss: PASS");
 	return 0;
 }
